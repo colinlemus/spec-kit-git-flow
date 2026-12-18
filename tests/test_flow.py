@@ -1,0 +1,223 @@
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock
+
+from speckit_github.flow import catalog, react, sync
+from speckit_github.tasks import parse
+
+
+class Fake:
+    repo = "demo/tools"
+    owner = "demo"
+    name = "tools"
+
+    def __init__(self):
+        self.data = []
+        self.branches = {"main": "abc"}
+        self.blocks = []
+        self.comments = []
+        self.pulls = []
+        self.writes = []
+
+    def pages(self, path):
+        if path.startswith("/issues?"):
+            return list(self.data)
+        if path.startswith("/branches?"):
+            return [{"name": name} for name in self.branches]
+        if "blocked_by" in path:
+            return [{"id": i} for i in self.blocks]
+        if "comments" in path:
+            return self.comments
+        if path.startswith("/pulls?"):
+            return self.pulls
+        raise AssertionError(path)
+
+    def rest(self, method, path, data=None):
+        if method == "GET":
+            if path == "/branches/main":
+                return {"commit": {"sha": "abc"}}
+            raise AssertionError(path)
+        self.writes.append((method, path))
+        if path == "/issues":
+            n = len(self.data) + 1
+            self.data.append(
+                dict(
+                    data,
+                    id=n + 100,
+                    number=n,
+                    state="open",
+                    node_id=f"I{n}",
+                    user={"login": "github-actions[bot]"},
+                )
+            )
+            return self.data[-1]
+        if path == "/git/refs":
+            assert data["ref"].startswith("refs/heads/task/")
+            self.branches[data["ref"][11:]] = data["sha"]
+        elif "blocked_by" in path:
+            self.blocks.append(data["issue_id"])
+        elif "comments" in path:
+            self.comments.append(data)
+        elif method == "PATCH":
+            issue = self.data[int(path.split("/")[-1]) - 1]
+            issue.update(data)
+            return issue
+        else:
+            raise AssertionError(path)
+
+
+class Flow(unittest.TestCase):
+    def setUp(self):
+        self.git, self.board = Fake(), Mock()
+        self.tasks = parse(
+            "001-search",
+            "- [ ] T001 Find\n- [ ] T002 Display (depends on T001)\n- [x] T003 Done",
+        )
+        self.tasks += parse("002-index", "- [ ] T001 Index")
+        self.pr = {
+            "number": 20,
+            "base": {"ref": "main"},
+            "head": {"ref": "task/001-T001", "repo": {"full_name": self.git.repo}},
+            "draft": False,
+            "merged": False,
+        }
+
+    def test_sync_idempotent_scoped_with_sources_and_dependencies(self):
+        sync(self.git, self.board, self.tasks)
+        self.assertEqual(len(self.git.data), 3)
+        self.assertEqual(
+            self.git.branches,
+            {
+                "main": "abc",
+                "task/001-T001": "abc",
+                "task/001-T002": "abc",
+                "task/002-T001": "abc",
+            },
+        )
+        self.assertIn("001-search/tasks.md#L2", self.git.data[1]["body"])
+        self.assertIn("task/001-T002", self.git.data[1]["body"])
+        self.assertEqual(self.git.blocks, [101])
+        self.board.ensure_item.assert_any_call("I1", "Backlog")
+        self.git.branches["task/001-T001"] = "work"
+        self.git.writes.clear()
+        sync(self.git, self.board, self.tasks)
+        self.assertFalse(self.git.writes)
+        self.assertEqual(self.git.branches["task/001-T001"], "work")
+
+    def test_duplicate_and_missing_dependency_fail_before_writes(self):
+        for tasks in (self.tasks * 2, self.tasks[1:]):
+            with self.assertRaises(ValueError):
+                sync(self.git, self.board, tasks)
+        self.assertFalse(self.git.writes)
+
+    def test_task_update_keeps_user_notes_and_title(self):
+        sync(self.git, self.board, self.tasks)
+        issue = self.git.data[0]
+        issue["body"] += "\nHandwritten note."
+        issue["title"] = "[001 T001] Custom"
+        sync(self.git, self.board, parse("001-search", "- [ ] T001 Revised"))
+        self.assertIn("Revised", issue["body"])
+        self.assertIn("Handwritten note.", issue["body"])
+        self.assertEqual(issue["title"], "[001 T001] Custom")
+
+    def test_closed_is_not_reopened_or_rebranched(self):
+        sync(self.git, self.board, self.tasks)
+        self.git.data[0]["state"] = "closed"
+        del self.git.branches["task/001-T001"]
+        sync(self.git, self.board, self.tasks)
+        self.assertNotIn("task/001-T001", self.git.branches)
+        self.assertEqual(self.git.data[0]["state"], "closed")
+
+    def test_push_review_merge_and_acceptance(self):
+        sync(self.git, self.board, self.tasks)
+        push = {"ref": "refs/heads/task/001-T001", "created": False, "deleted": False}
+        react(self.git, self.board, "push", push)
+        self.board.set_status.assert_called_with("I1", "In Progress")
+        self.git.pulls = [{"draft": False}]
+        react(self.git, self.board, "push", push)
+        self.board.set_status.assert_called_with("I1", "Code Review")
+        for action, draft, merged, status in [
+            ("opened", True, False, "In Progress"),
+            ("ready_for_review", False, False, "Code Review"),
+            ("closed", False, False, "In Progress"),
+            ("reopened", False, False, "Code Review"),
+            ("closed", False, True, "Ready for Testing"),
+        ]:
+            self.pr.update(draft=draft, merged=merged)
+            react(
+                self.git,
+                self.board,
+                "pull_request_target",
+                {"action": action, "pull_request": self.pr},
+            )
+            self.board.set_status.assert_called_with("I1", status)
+        self.assertEqual(len(self.git.comments), 1)
+        self.assertIn("Refs #1", self.git.comments[0]["body"])
+        self.assertEqual(self.git.data[0]["state"], "open")
+        for action, status in [("closed", "Done"), ("reopened", "In Progress")]:
+            react(
+                self.git,
+                self.board,
+                "issues",
+                {"action": action, "issue": self.git.data[0]},
+            )
+            self.board.set_status.assert_called_with("I1", status)
+
+    def test_ignore_forks_new_refs_and_unrelated_events(self):
+        self.pr["head"]["repo"]["full_name"] = "fork/tools"
+        react(
+            self.git,
+            self.board,
+            "pull_request_target",
+            {"action": "opened", "pull_request": self.pr},
+        )
+        react(
+            self.git,
+            self.board,
+            "push",
+            {"created": True, "ref": "refs/heads/task/001-T001"},
+        )
+        react(
+            self.git,
+            self.board,
+            "issues",
+            {"action": "closed", "issue": {"body": "ordinary"}},
+        )
+        self.assertFalse(self.git.writes)
+        self.board.set_status.assert_not_called()
+
+    def test_migrate_imported_issue_keeps_snapshot_and_marker(self):
+        sync(self.git, self.board, self.tasks)
+        issue = self.git.data[0]
+        issue["body"] = "Original snapshot\n\n<!-- tools-spec-task:001:T001 -->"
+        issue["labels"] = [{"name": "priority"}]
+        sync(self.git, self.board, self.tasks)
+        self.assertIn("Original snapshot", issue["body"])
+        self.assertEqual(issue["labels"], ["priority", "speckit"])
+        self.assertIn("task/001-T001", issue["body"])
+        self.git.writes.clear()
+        sync(self.git, self.board, self.tasks)
+        self.assertFalse(self.git.writes)
+
+    def test_duplicate_remote_identity_rejected(self):
+        sync(self.git, self.board, self.tasks)
+        self.git.data.append(self.git.data[0].copy())
+        self.git.writes.clear()
+        with self.assertRaises(ValueError):
+            sync(self.git, self.board, self.tasks)
+        self.assertFalse(self.git.writes)
+
+    def test_catalog_requires_spec_and_rejects_symlinks(self):
+        with TemporaryDirectory() as d:
+            root = Path(d)
+            folder = root / "001-demo"
+            folder.mkdir()
+            (folder / "tasks.md").write_text("- [ ] T001 Test")
+            with self.assertRaises(ValueError):
+                catalog(root)
+            (folder / "spec.md").write_text("# Demo")
+            self.assertEqual(catalog(root)[0].key, "001:T001")
+            (root / "002-link").symlink_to(folder)
+            with self.assertRaises(ValueError):
+                catalog(root)

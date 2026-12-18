@@ -1,0 +1,117 @@
+import json
+import os
+import subprocess
+import unittest
+from unittest.mock import patch
+
+from speckit_github.client import Client
+
+
+class ClientTests(unittest.TestCase):
+    def setUp(self):
+        run = patch("speckit_github.client.subprocess.run")
+        self.run = run.start()
+        self.addCleanup(run.stop)
+        self.run.return_value = subprocess.CompletedProcess([], 0, '{"number":1}', "")
+        self.client = Client("my-org/.github", "secret-token")
+
+    def test_repository_and_path_validation_before_any_request(self):
+        for repo in ("", "-org/repo", "owner/..", "a/b/c", "a/b?x=1", "a/b\n"):
+            with self.subTest(repo=repo), self.assertRaises(ValueError):
+                Client(repo)
+        with self.assertRaises(ValueError):
+            Client("org/project", "")
+        for path in (
+            "https://api.github.com",
+            "//host",
+            "/../a",
+            "/%2e%2e/a",
+            "/{owner}",
+        ):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                self.client.rest("GET", path)
+        self.run.assert_not_called()
+
+    def test_repository_root_can_use_local_auth(self):
+        with patch.dict(os.environ, {}, clear=True):
+            Client("a/b").rest("GET", "")
+        self.assertIn("repos/a/b", self.run.call_args.args[0])
+        self.assertNotIn("GH_TOKEN", self.run.call_args.kwargs["env"])
+
+    def test_scoped_post_uses_environment_and_stdin(self):
+        self.assertEqual((self.client.owner, self.client.name), ("my-org", ".github"))
+        data = {"body": "untrusted content\n$(echo unsafe)"}
+        self.assertEqual(self.client.rest("POST", "/issues", data), {"number": 1})
+        args = self.run.call_args.args[0]
+        kwargs = self.run.call_args.kwargs
+        self.assertEqual(args[:2], ["gh", "api"])
+        self.assertIn("repos/my-org/.github/issues", args)
+        self.assertEqual(args[args.index("--hostname") + 1], "github.com")
+        self.assertEqual(args[args.index("--method") + 1], "POST")
+        self.assertEqual(args[args.index("--input") + 1], "-")
+        self.assertFalse(kwargs.get("shell"))
+        self.assertNotIn("secret-token", str(args))
+        self.assertNotIn("untrusted content", str(args))
+        self.assertEqual(kwargs["env"]["GH_TOKEN"], "secret-token")
+        self.assertEqual(json.loads(kwargs["input"]), data)
+        self.assertGreater(kwargs["timeout"], 0)
+
+    def test_pages_preserve_query_and_flatten_objects(self):
+        self.run.return_value.stdout = '[[{"id":1}],[],[{"id":2}]]'
+        path = "/pulls?state=all&head=owner:task%2F001-T001"
+        self.assertEqual(list(self.client.pages(path)), [{"id": 1}, {"id": 2}])
+        args = self.run.call_args.args[0]
+        self.assertIn("repos/my-org/.github" + path, args)
+        self.assertIn("--paginate", args)
+        self.assertIn("--slurp", args)
+
+    def test_incomplete_or_invalid_pages_fail_closed(self):
+        for response in ("", "not-json", "{}", "[{}]", "[[{}],[1]]"):
+            self.run.return_value.stdout = response
+            with self.subTest(response=response), self.assertRaises(RuntimeError):
+                list(self.client.pages("/issues"))
+
+    @patch("speckit_github.client.time.sleep")
+    @patch("speckit_github.client.time.monotonic", return_value=30)
+    def test_mutation_pacing_shared_with_rest_but_not_reads(self, monotonic, sleep):
+        self.client.rest("PATCH", "/issues/1", {"state": "closed"})
+        self.run.return_value.stdout = '{"data":{"viewer":{"id":"A"}}}'
+        query = "query($id:ID!) { viewer { id } }"
+        self.assertEqual(self.client.graphql(query, id="A"), {"viewer": {"id": "A"}})
+        self.assertEqual(
+            json.loads(self.run.call_args.kwargs["input"]),
+            {"query": query, "variables": {"id": "A"}},
+        )
+        self.assertIn("graphql", self.run.call_args.args[0])
+        sleep.assert_not_called()
+        monotonic.return_value = 30.25
+        self.client.graphql("  mutation Add { addProjectV2ItemById { item { id } } }")
+        sleep.assert_called_once_with(0.75)
+
+    def test_graphql_rejects_partial_data_and_missing_results(self):
+        for response in (
+            '{"data":{},"errors":[{"message":"secret-token"}]}',
+            '{"data":null}',
+            "{}",
+        ):
+            self.run.return_value.stdout = response
+            with (
+                self.subTest(response=response),
+                self.assertRaises(RuntimeError) as error,
+            ):
+                self.client.graphql("{ viewer { id } }")
+            self.assertNotIn("secret-token", str(error.exception))
+
+    def test_failures_do_not_retry_or_disclose_secrets(self):
+        self.run.side_effect = [
+            FileNotFoundError("secret-token"),
+            subprocess.TimeoutExpired("secret-token", 10),
+            subprocess.CompletedProcess(
+                [], 1, "secret-token", "gh: secret-token (HTTP 403)"
+            ),
+        ]
+        for expected in ("gh", "timed out", "403"):
+            with self.assertRaisesRegex(RuntimeError, expected) as error:
+                Client("a/b", "secret-token").rest("POST", "/issues", {})
+            self.assertNotIn("secret-token", str(error.exception))
+        self.assertEqual(self.run.call_count, 3)

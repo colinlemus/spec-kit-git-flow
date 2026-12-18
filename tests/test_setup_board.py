@@ -1,0 +1,137 @@
+import unittest
+from unittest.mock import Mock, patch
+
+from speckit_github.board import STATUSES
+from speckit_github.client import Client
+from speckit_github.setup_board import main, setup_board
+
+
+def projects(*nodes, cursor=None):
+    return {
+        "repository": {"id": "repo", "owner": {"id": "owner"}},
+        "user": {
+            "id": "owner",
+            "projectsV2": {
+                "nodes": nodes,
+                "pageInfo": {"hasNextPage": bool(cursor), "endCursor": cursor},
+            },
+        },
+    }
+
+
+def board(**changes):
+    return {
+        "id": "project",
+        "number": 7,
+        "title": "DEMO Spec Tasks",
+        "closed": False,
+        "public": False,
+        "field": {"options": [{"name": name} for name in STATUSES]},
+        "views": {"nodes": [{"layout": "BOARD_LAYOUT"}]},
+        "repositories": {"nodes": [{"id": "repo"}]},
+        **changes,
+    }
+
+
+def created(**changes):
+    field = {
+        "id": "field",
+        "options": [
+            {"id": "a", "name": "Todo"},
+            {"id": "b", "name": "In progress"},
+            {"id": "c", "name": "Done"},
+        ],
+    }
+    return {"createProjectV2": {"projectV2": board(field=field, **changes)}}
+
+
+class SetupBoardTests(unittest.TestCase):
+    def setUp(self):
+        self.client = Client("alice/demo")
+        self.api = self.client.graphql = Mock()
+
+    def test_creates_and_verifies_private_board_with_preserved_options(self):
+        self.api.side_effect = [
+            projects({"title": "Other", "id": "other"}),
+            created(),
+            {"updateProjectV2Field": {"__typename": "UpdateProjectV2FieldPayload"}},
+            {"createProjectV2View": {"__typename": "CreateProjectV2ViewPayload"}},
+            {"node": board()},
+        ]
+        self.assertEqual(setup_board(self.client), 7)
+        _, create, configure, view, check = self.api.call_args_list
+        self.assertIn("createProjectV2(", create.args[0])
+        self.assertEqual(
+            create.kwargs,
+            {"owner": "owner", "repo": "repo", "title": "DEMO Spec Tasks"},
+        )
+        self.assertIn("updateProjectV2Field(", configure.args[0])
+        self.assertEqual(configure.kwargs["field"], "field")
+        options = configure.kwargs["options"]
+        self.assertEqual([o["name"] for o in options], list(STATUSES))
+        self.assertTrue(all(o["color"] and o["description"] for o in options))
+        self.assertEqual([options[1]["id"], options[-1]["id"]], ["b", "c"])
+        self.assertIn("createProjectV2View(", view.args[0])
+        self.assertIn("BOARD_LAYOUT", view.args[0])
+        self.assertEqual(view.kwargs, {"project": "project"})
+        self.assertEqual(check.kwargs, {"project": "project"})
+
+    def test_existing_matching_board_is_read_only_across_pages(self):
+        self.api.side_effect = [
+            projects(cursor="second"),
+            projects(board()),
+            {"node": board()},
+        ]
+        with (
+            patch("speckit_github.setup_board.Client", return_value=self.client),
+            patch("builtins.print") as output,
+        ):
+            main(["alice/demo"])
+        self.assertIn(
+            "https://github.com/users/alice/projects/7", str(output.call_args)
+        )
+        self.assertEqual(self.api.call_args_list[1].kwargs["after"], "second")
+        self.assertTrue(
+            all(call.args[0].startswith("query") for call in self.api.call_args_list)
+        )
+
+    def test_never_reconfigures_an_existing_or_incomplete_board(self):
+        for change in (
+            {"public": True},
+            {"closed": True},
+            {"field": None},
+            {"repositories": {"nodes": []}},
+            {"views": {"nodes": [{"layout": "TABLE_LAYOUT"}]}},
+            {"field": {"options": [{"name": "Todo"}]}},
+        ):
+            with self.subTest(change=change):
+                self.api.reset_mock()
+                self.api.side_effect = [projects(board()), {"node": board(**change)}]
+                with self.assertRaises(RuntimeError):
+                    setup_board(self.client)
+                self.assertTrue(
+                    all(
+                        call.args[0].startswith("query")
+                        for call in self.api.call_args_list
+                    )
+                )
+
+    def test_ambiguous_or_inaccessible_destination_does_not_write(self):
+        for result in (
+            projects(board(), board(id="duplicate")),
+            {**projects(), "user": None},
+            {**projects(), "repository": None},
+            {**projects(), "repository": {"id": "repo", "owner": {"id": "other"}}},
+        ):
+            with self.subTest(result=result):
+                self.api.reset_mock()
+                self.api.return_value = result
+                with self.assertRaises(RuntimeError):
+                    setup_board(self.client)
+                self.api.assert_called_once()
+
+    def test_unexpected_public_project_stops_before_configuration(self):
+        self.api.side_effect = [projects(), created(public=True)]
+        with self.assertRaises(RuntimeError):
+            setup_board(self.client)
+        self.assertEqual(self.api.call_count, 2)
