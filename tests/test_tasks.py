@@ -1,4 +1,6 @@
+import tracemalloc
 import unittest
+from unittest.mock import patch
 
 from spec_kit_github_flow.tasks import parse
 
@@ -57,6 +59,32 @@ Not part of the task.
             with self.subTest(span=span), self.assertRaises(ValueError):
                 parse("002-demo", f"- [ ] T003 Task depends on {span}")
 
+    def test_overlapping_ranges_keep_first_qualified_occurrence(self):
+        (task,) = parse(
+            "002-demo",
+            "- [ ] T012 Work (depends on T003, 001:T002-T003, T001-T003)"
+            "\n  Depends on 002:T002, 001:T003-T004.",
+        )
+        self.assertEqual(
+            task.dependencies,
+            ("002:T003", "001:T002", "001:T003", "002:T001", "002:T002", "001:T004"),
+        )
+
+    @unittest.skipIf(tracemalloc.is_tracing(), "requires isolated allocation tracking")
+    def test_repeated_ranges_bound_peak_allocations(self):
+        ranges = ", ".join(["T001-T999"] * 100)
+        content = f"- [ ] T9999 Work (depends on {ranges})"
+        tracemalloc.start()
+        try:
+            (task,) = parse("001-demo", content)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(
+            task.dependencies, tuple(f"001:T{n:03d}" for n in range(1, 1000))
+        )
+        self.assertLessEqual(peak, 5604 * 1024 // 4)
+
     def test_non_task_lists_and_code_samples(self):
         (task,) = parse(
             "001-example",
@@ -110,6 +138,30 @@ Not part of the task.
         self.assertEqual(tasks[-1].text, "P2: Test case")
         with self.assertRaises(ValueError):
             parse("003-another-project", "- [ ] P1: Unstable ID")
+
+    def test_titles_that_fit_after_normalization_skip_wrapping(self):
+        with patch("spec_kit_github_flow.tasks.textwrap.shorten") as shorten:
+            first, second = parse(
+                "001-demo",
+                "- [ ] T001 [P] **Check**\t  [link](url)\u2003now.\n"
+                + "- [ ] T002 A\t  "
+                + "b" * 114,
+            )
+            shorten.assert_not_called()
+        self.assertEqual(first.title, "[001 T001] Check link now")
+        self.assertEqual(second.title, "[001 T002] A " + "b" * 114)
+
+    def test_title_truncation_preserves_word_boundary_and_ellipsis_fallback(self):
+        for description, expected in (
+            ("Begin " + "x" * 111, "Begin…"),
+            ("x" * 117, "x" * 115 + "…"),
+            ("…", "……"),
+        ):
+            with self.subTest(description=description):
+                (task,) = parse("001-demo", "- [ ] T001 " + description)
+                self.assertEqual(task.title, "[001 T001] " + expected)
+        with self.assertRaisesRegex(ValueError, "Missing task description"):
+            parse("001-demo", "- [ ] T001 [US1] **")
 
     def test_long_descriptions(self):
         description = "Start " + "a long description " * 50 + "end"
