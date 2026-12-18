@@ -37,7 +37,7 @@ jobs:
           ref: main
           persist-credentials: false
           sparse-checkout: specs
-      - uses: colinlemus/spec-kit-github-flow@141f9bca43ecc59e6b762049ac722ca3dc582195
+      - uses: colinlemus/spec-kit-github-flow@970dcab996bb39e1a2f6e2edcbabde8dacd0d352
         with:
           project-number: ${{ vars.SPECKIT_PROJECT_NUMBER }}
           project-token: ${{ secrets.SPECKIT_PROJECT_TOKEN }}
