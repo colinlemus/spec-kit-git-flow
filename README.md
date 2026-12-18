@@ -1,8 +1,42 @@
-# Spec Kit → GitHub
+# Spec Kit GitHub Flow
 
 Turn open checkboxes in `specs/NNN-name/tasks.md` into GitHub issues, branches and private GitHub Projects cards. The composite action runs in the consuming repository. It does not send task data to this repository. It requires a user-owned GitHub.com repository with a `main` branch, GitHub Issues, Python 3.11+ and the GitHub CLI.
 
-## Setup
+## Install as a Spec Kit extension
+
+From a project initialized with Spec Kit CLI 1.0.13 or later:
+
+```sh
+specify extension add github-flow --from https://github.com/colinlemus/speckit-github/archive/refs/tags/v0.1.0.zip
+specify extension list
+```
+
+Review the download and confirm the CLI trust prompt. This is a third-party extension, not Spec Kit's built-in `github` extension. No npm package or running service is needed. For development, use `specify extension add --dev /path/to/speckit-github` instead.
+
+| Agent command (Claude skills) | What it does |
+| --- | --- |
+| `/speckit-github-flow-setup` | Creates the pinned workflow and adds guidance to AGENTS.md and the constitution. Remote configuration requires approval. |
+| `/speckit-github-flow-publish` | Runs automatically after task generation in hook-aware agents. Checks the active feature, shows planned branch names and guides the publication PR. |
+| `/speckit-github-flow-sync` | Requests a manual rerun of the reviewed workflow on main. |
+
+Other integrations may display dotted commands such as `/speckit.github-flow.setup`. The required `after_tasks` hook is an agent instruction, not a background watcher. It never treats local drafts as published work. Merge the spec and checklist PR to create issues and branches. Do **not** run another task-to-issue importer in parallel.
+
+### Direct CLI
+
+From the consumer root, if not using an agent:
+
+```sh
+flow=.specify/extensions/github-flow/github_flow.py
+python3 -B "$flow" setup
+python3 -B "$flow" setup --github
+python3 -B "$flow" publish
+```
+
+Local setup preserves existing instructions and refuses a conflicting workflow. Review amendments through the project's normal process. The optional `--github` step targets the GitHub origin and creates or checks the private board, project number variable and issue label. It needs GitHub CLI authorization for Projects and the repository. Set the repository secret **SPECKIT_PROJECT_TOKEN** separately in Actions settings (project write and issue read); never put its value in a command or spec. The preview selects `SPECIFY_FEATURE_DIRECTORY` or `.specify/feature.json` and does not write to GitHub. Once the workflow and task documents are on main, `python3 -B "$flow" sync` requests a reconciliation if needed.
+
+Removing the extension with `specify extension remove github-flow` unregisters its commands and hook. Review and remove the workflow and guidance separately if retiring automation. Existing GitHub issues, branches and board data are not deleted.
+
+## Standalone Action setup (alternative)
 
 1. Clone this integration. From its root, run `python3 -m speckit_github.setup_board OWNER/REPO` with a GitHub CLI login authorized for the repo and Projects (`gh auth refresh -s project`). It creates a private project, a Tasks board view and five Status options. It verifies a matching existing project rather than overwriting it.
 2. In the consuming repo, set Actions variable `SPECKIT_PROJECT_NUMBER` to the printed number. Set Actions secret `SPECKIT_PROJECT_TOKEN` to a dedicated credential with write access to that personal project and read access to repository issues. The default Actions token alone cannot update a personal project. Do not paste credentials into YAML. The action uses the job token for repository changes.
@@ -33,4 +67,4 @@ Use `Refs #123`, not closing keywords. The action adds a reference to the PR and
 
 ## Development
 
-Run `python3 -B -m unittest discover -s tests`. Tests use synthetic data and no live credentials.
+Run `python3 -B -m unittest discover -s tests`. Tests use synthetic data and no live credentials. The installation test exercises a disposable Claude project when the Specify CLI is on PATH.

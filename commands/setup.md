@@ -1,0 +1,15 @@
+---
+description: Connect a Spec Kit project to GitHub Flow.
+---
+
+From the consuming repository root, review AGENTS.md and the project constitution.
+Run `python3 -B .specify/extensions/github-flow/github_flow.py setup` and show the
+resulting workflow and guidance diff. Do not overwrite a conflicting workflow.
+Follow the project's governance rules for accepting amendments.
+
+Confirm the GitHub owner/repo with the user before remote setup. If authorized,
+run `python3 -B .specify/extensions/github-flow/github_flow.py setup --github`.
+This configures the private project, Actions variable and issue label. Direct
+the owner to set SPECKIT_PROJECT_TOKEN in Actions secrets, never in chat or
+files. Report any missing access. Submit only the reviewed setup changes via
+the repository's normal PR process. Do not merge automatically.

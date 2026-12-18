@@ -56,6 +56,14 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(json.loads(kwargs["input"]), data)
         self.assertGreater(kwargs["timeout"], 0)
 
+    def test_empty_workflow_dispatch_response(self):
+        self.run.return_value.stdout = ""
+        self.assertIsNone(
+            self.client.rest(
+                "POST", "/actions/workflows/speckit.yml/dispatches", {"ref": "main"}
+            )
+        )
+
     def test_pages_preserve_query_and_flatten_objects(self):
         self.run.return_value.stdout = '[[{"id":1}],[],[{"id":2}]]'
         path = "/pulls?state=all&head=owner:task%2F001-T001"

@@ -103,7 +103,10 @@ class Client:
             raise RuntimeError(
                 f"GitHub API {method} failed ({reason}); check authentication and permissions"
             )
-        if method == "DELETE" and not result.stdout:
+        if not result.stdout and (
+            method == "DELETE"
+            or (method == "POST" and endpoint.endswith("/dispatches"))
+        ):
             return None
         try:
             return json.loads(result.stdout)

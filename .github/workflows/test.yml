@@ -9,4 +9,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Install the supported Spec Kit CLI in an isolated environment
+        run: |
+          python3 -m venv "$RUNNER_TEMP/cli"
+          "$RUNNER_TEMP/cli/bin/pip" install "https://github.com/github/spec-kit/archive/f1a548a39dba4e5e8600de1d2e0d3ff0c468d2a9.zip"
+          echo "$RUNNER_TEMP/cli/bin" >> "$GITHUB_PATH"
+      - run: specify version
       - run: python3 -B -m unittest discover -s tests -v
