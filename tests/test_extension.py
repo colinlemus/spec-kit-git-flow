@@ -112,6 +112,30 @@ class ExtensionTests(unittest.TestCase):
             flow.setup(self.root)
             self.assertEqual(self.workflow.read_text(), flow.workflow())
 
+    def test_crlf_upgrade_and_dispatch_preserve_customizations(self):
+        self.workflow.parent.mkdir(parents=True)
+        old = (Path(__file__).parent / "fixtures/v0.2.0.yml").read_text()
+        mixed = old.replace("\n", "\r\n", 1).encode()
+        self.workflow.write_bytes(mixed)
+        with self.assertRaises(ValueError):
+            flow.setup(self.root)
+        self.assertEqual(self.workflow.read_bytes(), mixed)
+
+        self.workflow.write_bytes(old.replace("\n", "\r\n").encode())
+        flow.setup(self.root)
+        expected = flow.workflow().encode()
+        self.assertEqual(self.workflow.read_bytes(), expected)
+        checkout = expected.replace(b"\n", b"\r\n")
+        self.workflow.write_bytes(checkout)
+        flow.setup(self.root)
+        self.assertEqual(self.workflow.read_bytes(), checkout)
+        client = Mock(repo="demo/sample")
+        client.rest.return_value = {"content": base64.b64encode(expected).decode()}
+        flow.dispatch(self.root, client)
+        client.rest.assert_called_with(
+            "POST", "/actions/workflows/speckit.yml/dispatches", {"ref": "main"}
+        )
+
     def test_public_pr_handler_is_scoped_and_matches_this_installation(self):
         text = flow.workflow()
         self.assertNotIn("pull_request_target", text)
@@ -124,9 +148,7 @@ class ExtensionTests(unittest.TestCase):
         self.assertIn("pull-requests: write", reference)
         self.assertNotIn("contents: write", reference)
         self.assertNotIn("checkout", reference)
-        self.assertEqual(
-            (Path(flow.__file__).parent / flow.WORKFLOW).read_bytes(), text.encode()
-        )
+        self.assertEqual((Path(flow.__file__).parent / flow.WORKFLOW).read_text(), text)
 
     def test_never_overwrite_another_workflow(self):
         self.workflow.parent.mkdir(parents=True)

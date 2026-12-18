@@ -25,7 +25,7 @@ Other integrations may display dotted commands such as `/speckit.github-flow.set
 
 Reinstall with the archive above and `--force`, then run setup again. Review
 and merge the workflow change in your repository. Setup recognizes only the
-exact workflows shipped with those releases. If you customized yours, compare
+exact workflows shipped with those releases (LF or uniform CRLF). If you customized yours, compare
 it to [example.yml](example.yml), including the new same-repository PR job,
 and use the full commit in [github_flow.py](github_flow.py) for the Action.
 Do not just update the old pin: public repositories can block
