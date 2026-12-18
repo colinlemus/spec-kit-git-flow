@@ -186,6 +186,8 @@ def sync(client, board, tasks):
 
 def react(client, board, event, data):
     action = data.get("action")
+    if board is None and (event not in PR_EVENTS or action == "closed"):
+        return
     if event == "issues":
         if action not in ("closed", "reopened"):
             return
@@ -235,5 +237,6 @@ def react(client, board, event, data):
             client.rest("POST", path, {"body": note})
         if not pr["draft"]:
             status = "Code Review"
-    board.set_status(item["node_id"], status)
-    print(f"{key} → {status}")
+    if board is not None:
+        board.set_status(item["node_id"], status)
+        print(f"{key} → {status}")
