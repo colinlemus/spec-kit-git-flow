@@ -2,9 +2,15 @@ import json
 import os
 import subprocess
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from spec_kit_github_flow.client import Client
+
+
+def http_failure(status, stdout="secret-token"):
+    return subprocess.CompletedProcess(
+        [], 1, stdout, f"gh: secret-token (HTTP {status})"
+    )
 
 
 class ClientTests(unittest.TestCase):
@@ -109,6 +115,83 @@ class ClientTests(unittest.TestCase):
             ):
                 self.client.graphql("{ viewer { id } }")
             self.assertNotIn("secret-token", str(error.exception))
+
+    @patch("spec_kit_github_flow.client.time.sleep")
+    def test_read_recovers_on_third_attempt(self, sleep):
+        self.run.side_effect = [
+            subprocess.TimeoutExpired("secret-token", 10),
+            http_failure(502),
+            self.run.return_value,
+        ]
+        self.assertEqual(self.client.rest("GET", "/issues/1"), {"number": 1})
+        self.assertEqual(self.run.call_count, 3)
+        self.assertEqual(sleep.call_args_list, [call(1), call(2)])
+
+    @patch("spec_kit_github_flow.client.time.sleep")
+    def test_transient_reads_stop_after_three_attempts_and_redact(self, sleep):
+        for failure, expected in [
+            (subprocess.TimeoutExpired("secret-token", 10), "timed out"),
+            *((http_failure(code), str(code)) for code in (500, 502, 503, 504)),
+        ]:
+            with self.subTest(expected=expected):
+                self.run.reset_mock()
+                sleep.reset_mock()
+                self.run.side_effect = [failure] * 3
+                with self.assertRaisesRegex(RuntimeError, expected) as error:
+                    self.client.rest("GET", "/issues/1")
+                self.assertNotIn("secret-token", str(error.exception))
+                self.assertEqual(self.run.call_count, 3)
+                self.assertEqual(sleep.call_args_list, [call(1), call(2)])
+
+    @patch("spec_kit_github_flow.client.time.sleep")
+    def test_retry_discards_partial_pages(self, sleep):
+        self.run.side_effect = [
+            http_failure(503, '[[{"id":1}]]'),
+            subprocess.CompletedProcess([], 0, '[[{"id":2}],[{"id":3}]]', ""),
+        ]
+        self.assertEqual(list(self.client.pages("/issues")), [{"id": 2}, {"id": 3}])
+        sleep.assert_called_once_with(1)
+
+    @patch("spec_kit_github_flow.client.time.sleep")
+    def test_graphql_query_retries_despite_post_method(self, sleep):
+        self.run.side_effect = [
+            http_failure(504),
+            subprocess.CompletedProcess([], 0, '{"data":{"viewer":{"id":"A"}}}', ""),
+        ]
+        self.assertEqual(
+            self.client.graphql("query { viewer { id } }"), {"viewer": {"id": "A"}}
+        )
+        sleep.assert_called_once_with(1)
+
+    @patch("spec_kit_github_flow.client.time.sleep")
+    def test_permanent_read_failures_do_not_retry(self, sleep):
+        self.run.side_effect = [
+            http_failure(403),
+            FileNotFoundError("secret-token"),
+            subprocess.CompletedProcess([], 0, "secret-token", ""),
+        ]
+        for expected in ("403", "gh", "invalid JSON"):
+            with self.assertRaisesRegex(RuntimeError, expected) as error:
+                self.client.rest("GET", "/issues/1")
+            self.assertNotIn("secret-token", str(error.exception))
+        self.assertEqual(self.run.call_count, 3)
+        sleep.assert_not_called()
+
+    @patch("spec_kit_github_flow.client.time.sleep")
+    def test_unavailable_service_does_not_retry_writes(self, sleep):
+        self.run.return_value = http_failure(503)
+        for write in (
+            lambda client: client.rest("POST", "/issues", {}),
+            lambda client: client.graphql(
+                "mutation Add { addProjectV2ItemById { id } }"
+            ),
+        ):
+            self.run.reset_mock()
+            with self.assertRaisesRegex(RuntimeError, "503") as error:
+                write(Client("a/b", "secret-token"))
+            self.assertNotIn("secret-token", str(error.exception))
+            self.run.assert_called_once()
+            sleep.assert_not_called()
 
     def test_failures_do_not_retry_or_disclose_secrets(self):
         self.run.side_effect = [
