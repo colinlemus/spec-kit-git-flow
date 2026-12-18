@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main, 'task/**']
-  pull_request_target:
+  pull_request:
     branches: [main]
-    types: [opened, ready_for_review, converted_to_draft, reopened, closed]
+    types: [opened, synchronize, ready_for_review, converted_to_draft, reopened, closed]
   issues:
     types: [closed, reopened]
 
@@ -17,9 +17,6 @@ jobs:
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'push' && !github.event.deleted &&
        (github.ref == 'refs/heads/main' || !github.event.created)) ||
-      (github.event_name == 'pull_request_target' &&
-       github.event.pull_request.head.repo.full_name == github.repository &&
-       startsWith(github.head_ref, 'task/')) ||
       (github.event_name == 'issues' && contains(github.event.issue.labels.*.name, 'speckit'))
     concurrency:
       group: speckit-${{ github.head_ref || github.event.issue.number || github.ref_name }}
@@ -37,7 +34,24 @@ jobs:
           ref: main
           persist-credentials: false
           sparse-checkout: specs
-      - uses: colinlemus/spec-kit-github-flow@970dcab996bb39e1a2f6e2edcbabde8dacd0d352
+      - &flow
+        uses: colinlemus/spec-kit-github-flow@65ad2db3264e2d68a3eef657cf0dc72d94006168
         with:
           project-number: ${{ vars.SPECKIT_PROJECT_NUMBER }}
           project-token: ${{ secrets.SPECKIT_PROJECT_TOKEN }}
+
+  reference:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'task/')
+    concurrency:
+      group: speckit-${{ github.head_ref }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      issues: read
+      pull-requests: write
+    steps:
+      - *flow

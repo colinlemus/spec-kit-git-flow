@@ -5,10 +5,11 @@ from urllib.parse import quote, urljoin
 from .tasks import parse
 
 KEY = r"([0-9]{3,}):([A-Z][0-9]{2,})"
-MARK = re.compile(r"<!-- [a-z0-9_.-]+-spec-task:" + KEY + r" -->")
+MARK = re.compile(r"<!-- ([a-z0-9_.-]+)-spec-task:" + KEY + r" -->")
 BRANCH = re.compile(r"task/" + KEY.replace(":", "-"))
 START, END = "<!-- speckit:start -->", "<!-- speckit:end -->"
 LABEL = "speckit"
+PR_EVENTS = {"pull_request", "pull_request_target"}
 
 
 def catalog(root: Path):
@@ -53,11 +54,22 @@ def validate(tasks):
             raise ValueError("Task contains a reserved marker")
 
 
-def issue_key(issue):
-    keys = MARK.findall(issue.get("body") or "")
-    if len(keys) > 1:
+def issue_key(client, issue):
+    login = (issue.get("user") or {}).get("login") or ""
+    if "pull_request" in issue or login.lower() not in (
+        client.owner.lower(),
+        "github-actions[bot]",
+    ):
+        return None
+    markers = MARK.findall(issue.get("body") or "")
+    if len(markers) > 1:
         raise ValueError("Multiple task markers in one issue")
-    return ":".join(keys[0]) if keys else None
+    if markers and markers[0][0] == client.name.lower():
+        _, spec, code = markers[0]
+        return f"{spec}:{code}"
+    if re.match(r"^\[[0-9]{3,} [A-Z][0-9]{2,}\]", issue.get("title") or ""):
+        raise ValueError(f"Missing repository task marker on #{issue['number']}")
+    return None
 
 
 def issues(client):
@@ -65,12 +77,8 @@ def issues(client):
     for issue in client.pages(
         "/issues?state=all&sort=created&direction=asc&per_page=100"
     ):
-        if "pull_request" in issue:
-            continue
-        key = issue_key(issue)
+        key = issue_key(client, issue)
         if not key:
-            if re.match(r"^\[[0-9]{3,} [A-Z][0-9]{2,}\]", issue["title"]):
-                raise ValueError(f"Missing task marker on #{issue['number']}")
             continue
         if key in found:
             raise ValueError(f"Duplicate issues for {key}")
@@ -173,17 +181,22 @@ def sync(client, board, tasks):
 def react(client, board, event, data):
     action = data.get("action")
     if event == "issues":
+        if action not in ("closed", "reopened"):
+            return
         item = data["issue"]
-        if issue_key(item) and action in ("closed", "reopened"):
-            board.set_status(
-                item["node_id"], "Done" if action == "closed" else "In Progress"
-            )
+        key = issue_key(client, item)
+        if not key:
+            return
+        current = issues(client).get(key)
+        if current and current["node_id"] == item["node_id"]:
+            status = "Done" if current["state"] == "closed" else "In Progress"
+            board.set_status(current["node_id"], status)
         return
     if event == "push":
         if data.get("created") or data.get("deleted"):
             return
         ref = data["ref"].removeprefix("refs/heads/")
-    elif event == "pull_request_target":
+    elif event in PR_EVENTS:
         pr = data["pull_request"]
         if (pr["head"].get("repo") or {}).get("full_name") != client.repo or pr["base"][
             "ref"

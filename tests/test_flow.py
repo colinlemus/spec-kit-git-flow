@@ -20,6 +20,19 @@ class Fake:
         self.pulls = []
         self.writes = []
 
+    def add_issue(self, login, **data):
+        n = len(self.data) + 1
+        issue = dict(
+            data,
+            id=n + 100,
+            number=n,
+            state="open",
+            node_id=f"I{n}",
+            user={"login": login},
+        )
+        self.data.append(issue)
+        return issue
+
     def pages(self, path):
         if path.startswith("/issues?"):
             return list(self.data)
@@ -40,18 +53,7 @@ class Fake:
             raise AssertionError(path)
         self.writes.append((method, path))
         if path == "/issues":
-            n = len(self.data) + 1
-            self.data.append(
-                dict(
-                    data,
-                    id=n + 100,
-                    number=n,
-                    state="open",
-                    node_id=f"I{n}",
-                    user={"login": "github-actions[bot]"},
-                )
-            )
-            return self.data[-1]
+            return self.add_issue("github-actions[bot]", **data)
         if path == "/git/refs":
             assert data["ref"].startswith("refs/heads/task/")
             self.branches[data["ref"][11:]] = data["sha"]
@@ -156,6 +158,7 @@ class Flow(unittest.TestCase):
         self.assertIn("Refs #1", self.git.comments[0]["body"])
         self.assertEqual(self.git.data[0]["state"], "open")
         for action, status in [("closed", "Done"), ("reopened", "In Progress")]:
+            self.git.data[0]["state"] = "closed" if action == "closed" else "open"
             react(
                 self.git,
                 self.board,
@@ -169,7 +172,7 @@ class Flow(unittest.TestCase):
         react(
             self.git,
             self.board,
-            "pull_request_target",
+            "pull_request",
             {"action": "opened", "pull_request": self.pr},
         )
         react(
@@ -187,12 +190,62 @@ class Flow(unittest.TestCase):
         self.assertFalse(self.git.writes)
         self.board.set_status.assert_not_called()
 
+    def test_unrelated_reports_cannot_claim_or_block_tasks(self):
+        marker = "<!-- tools-spec-task:001:T001 -->"
+        for body in (marker, marker * 2, None):
+            self.git.add_issue("outsider", title="[001 T001] Find", body=body)
+        self.git.add_issue(
+            "demo", title="Other repo", body=marker.replace("tools", "old")
+        )
+        sync(self.git, self.board, self.tasks)
+        self.assertEqual(len(self.git.data), 7)
+        self.assertFalse(any(method == "PATCH" for method, _ in self.git.writes))
+        self.assertEqual(self.git.blocks, [105])
+        self.board.ensure_item.assert_any_call("I5", "Backlog")
+        react(
+            self.git,
+            self.board,
+            "pull_request",
+            {"action": "opened", "pull_request": self.pr},
+        )
+        self.assertIn("Refs #5", self.git.comments[0]["body"])
+        self.board.set_status.assert_called_once_with("I5", "Code Review")
+
+    def test_close_ignores_unrelated_reports_even_when_owner_closes_them(self):
+        marker = "<!-- tools-spec-task:001:T001 -->"
+        for login, body in [
+            ("outsider", marker),
+            ("outsider", marker * 2),
+            ("demo", marker.replace("tools", "old")),
+        ]:
+            issue = self.git.add_issue(login, title="Report", body=body)
+            issue["state"] = "closed"
+            event = {"action": "closed", "issue": issue, "sender": {"login": "demo"}}
+            react(self.git, self.board, "issues", event)
+        self.assertFalse(self.board.mock_calls)
+        self.assertFalse(self.git.writes)
+
+    def test_stale_close_cannot_follow_a_marker_to_another_issue(self):
+        marker = "<!-- tools-spec-task:001:T001 -->"
+        issue = self.git.add_issue("demo", title="Original", body=marker)
+        issue["state"] = "closed"
+        event = {"action": "closed", "issue": issue.copy()}
+        issue["body"] = "Moved"
+        self.git.add_issue("demo", title="Replacement", body=marker)
+        react(self.git, self.board, "issues", event)
+        self.assertFalse(self.board.mock_calls)
+        self.assertFalse(self.git.writes)
+
     def test_migrate_imported_issue_keeps_snapshot_and_marker(self):
+        issue = self.git.add_issue(
+            "DeMo",
+            title="[001 T001] Find",
+            body="Original snapshot\n\n<!-- tools-spec-task:001:T001 -->",
+            labels=[{"name": "priority"}],
+        )
         sync(self.git, self.board, self.tasks)
-        issue = self.git.data[0]
-        issue["body"] = "Original snapshot\n\n<!-- tools-spec-task:001:T001 -->"
-        issue["labels"] = [{"name": "priority"}]
-        sync(self.git, self.board, self.tasks)
+        self.assertEqual(len(self.git.data), 3)
+        self.board.ensure_item.assert_any_call("I1", "Backlog")
         self.assertIn("Original snapshot", issue["body"])
         self.assertEqual(issue["labels"], ["priority", "speckit"])
         self.assertIn("task/001-T001", issue["body"])
@@ -201,12 +254,24 @@ class Flow(unittest.TestCase):
         self.assertFalse(self.git.writes)
 
     def test_duplicate_remote_identity_rejected(self):
-        sync(self.git, self.board, self.tasks)
-        self.git.data.append(self.git.data[0].copy())
-        self.git.writes.clear()
+        marker = "<!-- tools-spec-task:001:T002 -->"
+        issue = self.git.add_issue("demo", title="Imported", body=marker)
+        issue["state"] = "closed"
+        self.git.add_issue("github-actions[bot]", title="Generated", body=marker)
+        with self.assertRaises(ValueError):
+            sync(self.git, self.board, self.tasks)
+        with self.assertRaises(ValueError):
+            react(self.git, self.board, "issues", {"action": "closed", "issue": issue})
+        self.assertFalse(self.git.writes)
+        self.assertFalse(self.board.mock_calls)
+
+    def test_multiple_markers_on_trusted_issue_stop_sync_before_writes(self):
+        marker = "<!-- tools-spec-task:001:T002 -->"
+        self.git.add_issue("demo", title="Imported", body=marker * 2)
         with self.assertRaises(ValueError):
             sync(self.git, self.board, self.tasks)
         self.assertFalse(self.git.writes)
+        self.assertFalse(self.board.mock_calls)
 
     def test_catalog_requires_spec_and_rejects_symlinks(self):
         with TemporaryDirectory() as d:
