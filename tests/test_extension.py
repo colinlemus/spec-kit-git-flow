@@ -98,8 +98,11 @@ class ExtensionTests(unittest.TestCase):
             "colinlemus/spec-kit-github-flow@141f9bca43ecc59e6b762049ac722ca3dc582195",
             "colinlemus/speckit-github@59be63b7727fbdc1dcf16414bc8b7bcf32f4b749",
         )
+        v030 = flow.workflow().replace(
+            flow.ACTION, "e1911b8231e0ddbf6035e80855747056cad9da70"
+        )
         self.workflow.parent.mkdir(parents=True)
-        for old in (original, previous):
+        for old in (original, previous, v030):
             for altered in (old + "custom: keep\n", old.replace("@", "@unknown")):
                 self.workflow.write_text(altered)
                 with self.assertRaises(ValueError):

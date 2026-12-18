@@ -14,10 +14,11 @@ from spec_kit_github_flow.client import Client
 from spec_kit_github_flow.flow import branch, catalog, validate
 from spec_kit_github_flow.setup_board import setup_board
 
-ACTION = "e1911b8231e0ddbf6035e80855747056cad9da70"
+ACTION = "cf38509f1b664aeb2a902b0c786cebc7fc626af0"
 RELEASED_WORKFLOWS = {
     "0.1.0": "55e3a75ce0c0d26ab431b3e24caaa3f2e179884f78a6f0e71620174df516b8fe",
     "0.2.0": "e7188ad9900d3ec99b7e77ce660d3350c590774332c1a07eef6adec3ff27c989",
+    "0.3.0": "ee6a7b8a4011ce6e88d99c24a830fcc7bc942ed141da0ffc6fe06be0840425f8",
 }
 WORKFLOW = ".github/workflows/speckit.yml"
 VARIABLE = "SPECKIT_PROJECT_NUMBER"
