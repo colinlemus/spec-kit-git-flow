@@ -10,9 +10,16 @@ ROOT = Path(__file__).resolve().parents[1]
 ENTRY = ".specify/extensions/github-flow/github_flow.py"
 
 
-@unittest.skipUnless(shutil.which("specify"), "Spec Kit CLI is not installed")
 class InstallTests(unittest.TestCase):
     def test_install_setup_and_preview_without_github(self):
+        cli = os.environ.get("SPECIFY_TEST_CLI")
+        if cli is None:
+            cli = shutil.which("specify")
+            if cli is None:
+                self.skipTest("Spec Kit CLI is not installed")
+        elif not Path(cli).is_absolute() or not shutil.which(cli):
+            self.fail(f"SPECIFY_TEST_CLI must be an absolute executable path: {cli!r}")
+
         home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         project = home / "demo"
         project.mkdir()
@@ -41,7 +48,7 @@ class InstallTests(unittest.TestCase):
             return result.stdout
 
         run(
-            "specify",
+            cli,
             "init",
             "--here",
             "--integration",
@@ -52,7 +59,7 @@ class InstallTests(unittest.TestCase):
             "--non-interactive",
         )
         run("git", "init", "--quiet", "-b", "main")
-        run("specify", "extension", "add", "--dev", ROOT)
+        run(cli, "extension", "add", "--dev", ROOT)
         installed = (project / ENTRY).parent
         self.assertFalse((installed / ".git").exists())
         self.assertFalse((installed / "tests").exists())
@@ -100,7 +107,7 @@ class InstallTests(unittest.TestCase):
         self.assertIn("task/001-T001", run("python3", "-B", ENTRY, "publish"))
         self.assertEqual(run("git", "remote"), "")
         self.assertFalse((home / "gh-called").exists())
-        run("specify", "extension", "remove", "github-flow", "--force")
+        run(cli, "extension", "remove", "github-flow", "--force")
         self.assertFalse(installed.exists())
         self.assertFalse((skills / "speckit-github-flow-publish" / "SKILL.md").exists())
         self.assertEqual([path.read_bytes() for path in files], snapshot)
