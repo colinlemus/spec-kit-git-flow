@@ -3,8 +3,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock
 
-from speckit_github.flow import catalog, react, sync
-from speckit_github.tasks import parse
+from spec_kit_github_flow.flow import catalog, react, sync
+from spec_kit_github_flow.tasks import parse
 
 
 class Fake:

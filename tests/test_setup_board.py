@@ -1,9 +1,9 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from speckit_github.board import STATUSES
-from speckit_github.client import Client
-from speckit_github.setup_board import main, setup_board
+from spec_kit_github_flow.board import STATUSES
+from spec_kit_github_flow.client import Client
+from spec_kit_github_flow.setup_board import main, setup_board
 
 
 def projects(*nodes, cursor=None):
@@ -23,7 +23,7 @@ def board(**changes):
     return {
         "id": "project",
         "number": 7,
-        "title": "DEMO Spec Tasks",
+        "title": "DEMO · Spec Kit GitHub Flow",
         "closed": False,
         "public": False,
         "field": {"options": [{"name": name} for name in STATUSES]},
@@ -63,7 +63,7 @@ class SetupBoardTests(unittest.TestCase):
         self.assertIn("createProjectV2(", create.args[0])
         self.assertEqual(
             create.kwargs,
-            {"owner": "owner", "repo": "repo", "title": "DEMO Spec Tasks"},
+            {"owner": "owner", "repo": "repo", "title": "DEMO · Spec Kit GitHub Flow"},
         )
         self.assertIn("updateProjectV2Field(", configure.args[0])
         self.assertEqual(configure.kwargs["field"], "field")
@@ -76,6 +76,14 @@ class SetupBoardTests(unittest.TestCase):
         self.assertEqual(view.kwargs, {"project": "project"})
         self.assertEqual(check.kwargs, {"project": "project"})
 
+    def test_legacy_title_reuses_existing_board(self):
+        previous = board(title="DEMO Spec Tasks")
+        self.api.side_effect = [projects(previous), {"node": previous}]
+        self.assertEqual(setup_board(self.client), 7)
+        self.assertTrue(
+            all(c.args[0].startswith("query") for c in self.api.call_args_list)
+        )
+
     def test_existing_matching_board_is_read_only_across_pages(self):
         self.api.side_effect = [
             projects(cursor="second"),
@@ -83,7 +91,7 @@ class SetupBoardTests(unittest.TestCase):
             {"node": board()},
         ]
         with (
-            patch("speckit_github.setup_board.Client", return_value=self.client),
+            patch("spec_kit_github_flow.setup_board.Client", return_value=self.client),
             patch("builtins.print") as output,
         ):
             main(["alice/demo"])

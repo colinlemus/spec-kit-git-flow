@@ -13,6 +13,6 @@ branch, push it and open or update the publication PR to main. Reuse an
 existing PR. If approval or setup is missing, show the pending publication
 step and stop. Never merge, push to main, or run another task-to-issue importer.
 
-Only after merge, verify the Spec Kit tasks workflow and report the matching
+Only after merge, verify the Spec Kit GitHub Flow workflow and report the matching
 issue and task branch links. Do not claim the preview created GitHub objects.
-If reconciliation is necessary, use the GitHub Flow sync command.
+If reconciliation is necessary, use the Spec Kit GitHub Flow sync command.

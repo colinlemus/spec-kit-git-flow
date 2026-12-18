@@ -1,4 +1,4 @@
-name: tests
+name: Spec Kit GitHub Flow tests
 on: [push, pull_request]
 permissions:
   contents: read

@@ -66,9 +66,28 @@ class ExtensionTests(unittest.TestCase):
         self.assertIn("# Other instructions", self.agents.read_text())
         self.assertIn("Ready for Testing", self.rules.read_text())
         self.assertRegex(
-            self.workflow.read_text(), r"colinlemus/speckit-github@[a-f0-9]{40}\s"
+            self.workflow.read_text(), r"colinlemus/spec-kit-github-flow@[a-f0-9]{40}\s"
         )
         self.assertNotIn("REPLACE_WITH", self.workflow.read_text())
+
+    def test_rebranding_upgrades_only_the_original_workflow(self):
+        old = (
+            flow.workflow()
+            .replace("name: Spec Kit GitHub Flow", "name: Spec Kit tasks")
+            .replace(
+                "colinlemus/spec-kit-github-flow@" + flow.ACTION,
+                "colinlemus/speckit-github@59be63b7727fbdc1dcf16414bc8b7bcf32f4b749",
+            )
+        )
+        self.workflow.parent.mkdir(parents=True)
+        self.workflow.write_text(old + "custom: keep\n")
+        with self.assertRaises(ValueError):
+            flow.setup(self.root)
+        self.assertEqual(self.workflow.read_text(), old + "custom: keep\n")
+        self.workflow.write_text(old)
+        flow.setup(self.root)
+        flow.setup(self.root)
+        self.assertEqual(self.workflow.read_text(), flow.workflow())
 
     def test_never_overwrite_another_workflow(self):
         self.workflow.parent.mkdir(parents=True)

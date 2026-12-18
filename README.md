@@ -7,11 +7,11 @@ Turn open checkboxes in `specs/NNN-name/tasks.md` into GitHub issues, branches a
 From a project initialized with Spec Kit CLI 1.0.13 or later:
 
 ```sh
-specify extension add github-flow --from https://github.com/colinlemus/speckit-github/archive/refs/tags/v0.1.0.zip
+specify extension add github-flow --from https://github.com/colinlemus/spec-kit-github-flow/archive/refs/tags/v0.2.0.zip
 specify extension list
 ```
 
-Review the download and confirm the CLI trust prompt. This is a third-party extension, not Spec Kit's built-in `github` extension. No npm package or running service is needed. For development, use `specify extension add --dev /path/to/speckit-github` instead.
+Review the download and confirm the CLI trust prompt. This is a third-party extension, not Spec Kit's built-in `github` extension. No npm package or running service is needed. For development, use `specify extension add --dev /path/to/spec-kit-github-flow` instead.
 
 | Agent command (Claude skills) | What it does |
 | --- | --- |
@@ -20,6 +20,12 @@ Review the download and confirm the CLI trust prompt. This is a third-party exte
 | `/speckit-github-flow-sync` | Requests a manual rerun of the reviewed workflow on main. |
 
 Other integrations may display dotted commands such as `/speckit.github-flow.setup`. The required `after_tasks` hook is an agent instruction, not a background watcher. It never treats local drafts as published work. Merge the spec and checklist PR to create issues and branches. Do **not** run another task-to-issue importer in parallel.
+
+### Upgrade from v0.1.0
+
+Reinstall with the archive above and `--force`, then run setup again. Review the workflow change and merge it into your consuming repo: GitHub does not redirect Action references when a repository is renamed. Setup migrates only the original, unmodified workflow. For customized workflows, update the Action path and reviewed commit using [example.yml](example.yml) without replacing your own steps.
+
+The extension ID, commands, task IDs, board number, secret names and workflow filename are unchanged. New boards use `REPO · Spec Kit GitHub Flow`; setup also recognizes an existing legacy board. The Python entry point for standalone setup is now `python3 -m spec_kit_github_flow.setup_board`.
 
 ### Direct CLI
 
@@ -38,7 +44,7 @@ Removing the extension with `specify extension remove github-flow` unregisters i
 
 ## Standalone Action setup (alternative)
 
-1. Clone this integration. From its root, run `python3 -m speckit_github.setup_board OWNER/REPO` with a GitHub CLI login authorized for the repo and Projects (`gh auth refresh -s project`). It creates a private project, a Tasks board view and five Status options. It verifies a matching existing project rather than overwriting it.
+1. Clone this integration. From its root, run `python3 -m spec_kit_github_flow.setup_board OWNER/REPO` with a GitHub CLI login authorized for the repo and Projects (`gh auth refresh -s project`). It creates a private project, a Tasks board view and five Status options. It verifies a matching existing project rather than overwriting it.
 2. In the consuming repo, set Actions variable `SPECKIT_PROJECT_NUMBER` to the printed number. Set Actions secret `SPECKIT_PROJECT_TOKEN` to a dedicated credential with write access to that personal project and read access to repository issues. The default Actions token alone cannot update a personal project. Do not paste credentials into YAML. The action uses the job token for repository changes.
 3. Copy [example.yml](example.yml) to `.github/workflows/speckit.yml` in the consuming repository, replacing the placeholder with the **full reviewed commit SHA** of this action. Only trusted maintainers should have write access to branches and workflows. The PR handler reads event metadata, never checks out or executes the PR. Do not add PR checkout steps to that job.
 4. Publish the workflow and task files on main. Run `gh workflow run speckit.yml --ref main` from the consumer to reconcile. Without the board secret, catalog sync still creates issues and branches with a warning; lifecycle events require the secret.

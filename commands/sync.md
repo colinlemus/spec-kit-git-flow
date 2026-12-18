@@ -1,5 +1,5 @@
 ---
-description: Request reconciliation of published tasks, not local drafts.
+description: Reconcile published tasks with Spec Kit GitHub Flow, not local drafts.
 ---
 
 From the consuming repository root, confirm the intended GitHub origin and

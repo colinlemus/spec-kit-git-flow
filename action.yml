@@ -1,4 +1,4 @@
-name: Spec Kit GitHub
+name: Spec Kit GitHub Flow
 description: Connect Spec Kit checklists with GitHub issues, task branches and a private Project.
 inputs:
   project-number:
@@ -16,4 +16,4 @@ runs:
         GH_TOKEN: ${{ github.token }}
         PROJECT_TOKEN: ${{ inputs.project-token }}
         PROJECT_NUMBER: ${{ inputs.project-number }}
-      run: python3 -B -m speckit_github
+      run: python3 -B -m spec_kit_github_flow

@@ -1,5 +1,5 @@
 ---
-description: Connect a Spec Kit project to GitHub Flow.
+description: Configure Spec Kit GitHub Flow for this project.
 ---
 
 From the consuming repository root, review AGENTS.md and the project constitution.
