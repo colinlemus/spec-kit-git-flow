@@ -1,8 +1,10 @@
+import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
+from spec_kit_github_flow.client import Client
 from spec_kit_github_flow.flow import catalog, react, sync
 from spec_kit_github_flow.tasks import parse
 
@@ -35,9 +37,10 @@ class Fake:
         self.data.append(issue)
         return issue
 
+    def issue_history(self):
+        return list(self.data)
+
     def pages(self, path):
-        if path.startswith("/issues?"):
-            return list(self.data)
         if path.startswith("/branches?"):
             self.branch_reads.append(path)
             return [
@@ -175,11 +178,13 @@ class Flow(unittest.TestCase):
         tasks = parse("001-first", "- [ ] T001 A (depends on 002:T002)")
         tasks += parse("002-second", "- [x] T002 B (depends on 001:T001)")
         self.git.pages = Mock(wraps=self.git.pages)
+        self.git.issue_history = Mock(wraps=self.git.issue_history)
         with self.assertRaisesRegex(ValueError, "cycle") as caught:
             sync(self.git, self.board, tasks)
         for key in ("001:T001", "002:T002"):
             self.assertIn(key, str(caught.exception))
         self.git.pages.assert_not_called()
+        self.git.issue_history.assert_not_called()
         self.assertFalse(self.git.writes)
         self.assertFalse(self.board.mock_calls)
 
@@ -345,6 +350,33 @@ class Flow(unittest.TestCase):
         self.git.writes.clear()
         sync(self.git, self.board, self.tasks)
         self.assertFalse(self.git.writes)
+
+    @patch("spec_kit_github_flow.client.subprocess.run")
+    def test_late_history_errors_block_sync_and_unrelated_pr_updates(self, run):
+        client = Client(self.git.repo)
+        self.git.add_issue("demo", body="<!-- tools-spec-task:001:T001 -->")
+        marker = "<!-- tools-spec-task:999:T001 -->"
+        self.git.add_issue("demo", body=marker, labels=[])
+        first = json.dumps(self.git.data)
+        old = self.git.add_issue("github-actions[bot]", body=marker, labels=[])
+        old["state"] = "closed"
+        damaged = dict(old, title="[999 T001] Legacy", body="lost marker")
+        event = {"action": "opened", "pull_request": self.pr}
+        run.return_value.returncode = 0
+        for last, error, message in (
+            (json.dumps([old]), ValueError, "Duplicate issues for 999:T001"),
+            (json.dumps([damaged]), ValueError, "Missing repository task marker"),
+            ("[null]", RuntimeError, "paginated"),
+        ):
+            run.return_value.stdout = first + "\n" + last + "\n"
+            with self.subTest(last=last):
+                run.reset_mock()
+                with self.assertRaisesRegex(error, message):
+                    sync(client, self.board, self.tasks)
+                with self.assertRaisesRegex(error, message):
+                    react(client, self.board, "pull_request", event)
+                self.assertEqual(run.call_count, 2)
+                self.assertFalse(self.board.mock_calls)
 
     def test_duplicate_remote_identity_rejected(self):
         marker = "<!-- tools-spec-task:001:T002 -->"

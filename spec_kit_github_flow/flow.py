@@ -80,9 +80,7 @@ def issue_key(client, issue):
 
 def issues(client):
     found = {}
-    for issue in client.pages(
-        "/issues?state=all&sort=created&direction=asc&per_page=100"
-    ):
+    for issue in client.issue_history():
         key = issue_key(client, issue)
         if not key:
             continue
