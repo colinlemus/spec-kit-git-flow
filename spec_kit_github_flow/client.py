@@ -7,6 +7,13 @@ import subprocess
 import time
 from collections.abc import Iterator
 
+_ISSUE_PAGE = """
+if type != "array" or any(.[]; type != "object") then error("invalid page")
+else map(select(has("pull_request") | not)
+    | {id, number, node_id, state, title, body, labels, user: {login: .user.login}})
+end | @json
+"""
+
 
 class Client:
     def __init__(self, repo: str, token: str | None = None):
@@ -40,7 +47,14 @@ class Client:
         return self._api(method, self._endpoint(path), data, write=method != "GET")
 
     def pages(self, path: str) -> Iterator[dict]:
-        pages = self._api("GET", self._endpoint(path), paginate=True)
+        return self._pages(path)
+
+    def issue_history(self) -> Iterator[dict]:
+        path = "/issues?state=all&sort=created&direction=asc&per_page=100"
+        return self._pages(path, _ISSUE_PAGE)
+
+    def _pages(self, path: str, jq: str | None = None) -> Iterator[dict]:
+        pages = self._api("GET", self._endpoint(path), paginate=True, jq=jq)
         if not isinstance(pages, list) or not all(
             isinstance(page, list) and all(isinstance(row, dict) for row in page)
             for page in pages
@@ -65,10 +79,13 @@ class Client:
             )
         return result["data"]
 
-    def _api(self, method, endpoint, data=None, *, paginate=False, write=False):
+    def _api(
+        self, method, endpoint, data=None, *, paginate=False, jq=None, write=False
+    ):
         args = ["gh", "api", "--hostname", "github.com", "--method", method, endpoint]
         if paginate:
-            args.extend(["--paginate", "--slurp"])
+            args.append("--paginate")
+            args.extend(["--jq", jq] if jq else ["--slurp"])
         if data is not None:
             args.extend(["--input", "-"])
         env = {**os.environ, "GH_PROMPT_DISABLED": "1"}
@@ -118,6 +135,10 @@ class Client:
         ):
             return None
         try:
+            if jq:
+                # gh emits one @json array per LF. Unicode separators are issue text.
+                lines = result.stdout.removesuffix("\n").split("\n")
+                return [json.loads(line) for line in lines]
             return json.loads(result.stdout)
         except ValueError:
             raise RuntimeError("GitHub API returned invalid JSON") from None
