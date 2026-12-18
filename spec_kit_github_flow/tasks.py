@@ -15,6 +15,7 @@ class Task:
     title: str
 
 
+_TITLE_WIDTH = 116
 _CODE = r"(?:T[0-9]{3,}|[DERA][0-9]{2,})"
 _CHECKBOX_START = re.compile(
     r"^\s*[-*+]\s*\[(?![^][]+\]\()(?:[^\]]?\]|[ xX](?:\s|$)|[^][]+\]\s+[A-Z][0-9]+)"
@@ -27,7 +28,7 @@ _SEPARATOR = re.compile(r"(?:,\s*(?:and\s+)?|\s+and\s+)(?:on\s+)?", re.IGNORECAS
 
 
 def _dependencies(spec: str, text: str) -> tuple[str, ...]:
-    keys = []
+    keys = {}
     for clause in _DEPENDS.finditer(text):
         pos = clause.end()
         while ref := _REFERENCE.match(text, pos):
@@ -38,16 +39,15 @@ def _dependencies(spec: str, text: str) -> tuple[str, ...]:
                 if code[0] != last[0] or not 0 <= stop - start < 1000:
                     raise ValueError(f"Invalid or excessive dependency range: {ref[0]}")
                 width = len(code) - 1
-                keys.extend(
-                    f"{target}:{code[0]}{n:0{width}d}" for n in range(start, stop + 1)
-                )
+                for n in range(start, stop + 1):
+                    keys[f"{target}:{code[0]}{n:0{width}d}"] = None
             else:
-                keys.append(f"{target}:{code}")
+                keys[f"{target}:{code}"] = None
             separator = _SEPARATOR.match(text, ref.end())
             if not separator:
                 break
             pos = separator.end()
-    return tuple(dict.fromkeys(keys))
+    return tuple(keys)
 
 
 def _title(spec: str, code: str, description: str) -> str:
@@ -57,9 +57,11 @@ def _title(spec: str, code: str, description: str) -> str:
     summary = re.split(r" \(depends on | \(FR-[0-9]", summary, flags=re.IGNORECASE)[
         0
     ].rstrip(".: ")
-    short = textwrap.shorten(summary, width=116, placeholder="…")
+    short = " ".join(summary.split())
+    if len(short) > _TITLE_WIDTH:
+        short = textwrap.shorten(short, width=_TITLE_WIDTH, placeholder="…")
     if short == "…":
-        short = summary[:115] + "…"
+        short = summary[: _TITLE_WIDTH - 1] + "…"
     if not short:
         raise ValueError("Missing task description")
     return f"[{spec} {code}] {short}"
