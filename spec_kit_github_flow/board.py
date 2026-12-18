@@ -21,6 +21,24 @@ _PROJECT = """query($login: String!, $number: Int!, $after: String) {
   }
 }"""
 
+_MEMBERSHIPS = """query($issue: ID!, $after: String) {
+  node(id: $issue) {
+    ... on Issue {
+      id
+      projectItems(first: 100, includeArchived: false, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id
+          project { id }
+          fieldValueByName(name: "Status") {
+            ... on ProjectV2ItemFieldSingleSelectValue { optionId }
+          }
+        }
+      }
+    }
+  }
+}"""
+
 _ADD = """mutation($project: ID!, $content: ID!) {
   addProjectV2ItemById(input: {projectId: $project, contentId: $content}) {
     item {
@@ -40,16 +58,51 @@ _UPDATE = """mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) 
 }"""
 
 
+def _node_id(node):
+    value = node.get("id") if isinstance(node, dict) else None
+    if not isinstance(value, str) or not value.strip():
+        raise RuntimeError("GitHub did not return an accessible node ID")
+    return value
+
+
 def _item_status(item):
-    return item["id"], (item.get("fieldValueByName") or {}).get("optionId")
+    item_id = _node_id(item)
+    value = item.get("fieldValueByName")
+    if value is None and "fieldValueByName" in item:
+        return item_id, None
+    option = value.get("optionId") if isinstance(value, dict) else None
+    if not isinstance(option, str) or not option.strip():
+        raise RuntimeError("GitHub did not return a valid project item status")
+    return item_id, option
+
+
+def _page(connection, seen):
+    if not isinstance(connection, dict):
+        connection = {}
+    nodes = connection.get("nodes")
+    info = connection.get("pageInfo")
+    if (
+        not isinstance(nodes, (list, tuple))
+        or not isinstance(info, dict)
+        or type(info.get("hasNextPage")) is not bool
+    ):
+        raise RuntimeError("Invalid project item page")
+    if not info["hasNextPage"]:
+        return nodes, None
+    cursor = info.get("endCursor")
+    if not isinstance(cursor, str) or not cursor.strip() or cursor in seen:
+        raise RuntimeError("Project item pagination did not advance")
+    seen.add(cursor)
+    return nodes, cursor
 
 
 class Board:
-    def __init__(self, client, number: int):
+    def __init__(self, client, number: int, *, lifecycle: bool = False):
         if type(number) is not int or number <= 0:
             raise ValueError("Project number must be a positive integer")
         self.client = client
         self.items = {}
+        seen = set()
         after = None
         while True:
             data = client.graphql(
@@ -65,7 +118,7 @@ class Board:
                     f"Expected an accessible, private, open project #{number}"
                 )
             if after is None:
-                self.project = project["id"]
+                self.project = _node_id(project)
                 field = project.get("field") or {}
                 self.options = {
                     o["name"]: o["id"]
@@ -77,18 +130,32 @@ class Board:
                     raise RuntimeError(
                         f"Missing project Status options: {', '.join(missing)}"
                     )
-                self.field = field["id"]
-            items = project["items"]
-            for item in items["nodes"]:
+                self.field = _node_id(field)
+            nodes, after = _page(project.get("items"), seen)
+            for item in nodes:
                 issue = ((item or {}).get("content") or {}).get("id")
                 if issue:
                     self.items[issue] = _item_status(item)
-            info = items["pageInfo"]
-            if not info["hasNextPage"]:
+            if lifecycle or after is None:
                 break
-            if not info["endCursor"] or info["endCursor"] == after:
-                raise RuntimeError("Project item pagination did not advance")
-            after = info["endCursor"]
+        self._partial = after is not None
+
+    def _load_membership(self, issue):
+        after = None
+        seen = set()
+        while True:
+            data = self.client.graphql(_MEMBERSHIPS, issue=issue, after=after)
+            node = data.get("node")
+            if _node_id(node) != issue:
+                raise RuntimeError("GitHub returned a different issue")
+            nodes, after = _page(node.get("projectItems"), seen)
+            for item in nodes:
+                project = item.get("project") if isinstance(item, dict) else None
+                if _node_id(project) == self.project:
+                    self.items[issue] = _item_status(item)
+                    return
+            if after is None:
+                return
 
     def ensure_item(self, issue_node_id: str, default_status: str) -> None:
         self._apply(issue_node_id, default_status, preserve=True)
@@ -101,6 +168,8 @@ class Board:
             raise ValueError("Issue node ID required")
         if status not in STATUSES:
             raise ValueError(f"Unknown project status: {status}")
+        if self._partial and issue not in self.items:
+            self._load_membership(issue)
         if issue not in self.items:
             data = self.client.graphql(_ADD, project=self.project, content=issue)
             item = (data.get("addProjectV2ItemById") or {}).get("item")
