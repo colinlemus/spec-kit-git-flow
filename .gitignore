@@ -3,3 +3,8 @@ __pycache__/
 .ruff_cache/
 .pytest_cache/
 .coverage
+/.claude/skills/speckit-*/
+/.specify/*
+!/.specify/memory/
+/.specify/memory/*
+!/.specify/memory/constitution.md

@@ -1,0 +1,43 @@
+name: Spec Kit GitHub Flow
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, 'task/**']
+  pull_request_target:
+    branches: [main]
+    types: [opened, ready_for_review, converted_to_draft, reopened, closed]
+  issues:
+    types: [closed, reopened]
+
+permissions: {}
+
+jobs:
+  sync:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'push' && !github.event.deleted &&
+       (github.ref == 'refs/heads/main' || !github.event.created)) ||
+      (github.event_name == 'pull_request_target' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       startsWith(github.head_ref, 'task/')) ||
+      (github.event_name == 'issues' && contains(github.event.issue.labels.*.name, 'speckit'))
+    concurrency:
+      group: speckit-${{ github.head_ref || github.event.issue.number || github.ref_name }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: read
+    steps:
+      - if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: specs
+      - uses: colinlemus/spec-kit-github-flow@141f9bca43ecc59e6b762049ac722ca3dc582195
+        with:
+          project-number: ${{ vars.SPECKIT_PROJECT_NUMBER }}
+          project-token: ${{ secrets.SPECKIT_PROJECT_TOKEN }}
