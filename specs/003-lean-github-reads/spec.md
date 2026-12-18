@@ -1,5 +1,7 @@
 # Lean GitHub reads
 
+**Verified on main**: #28 and #29. Both task issues reached Done.
+
 As a maintainer, I want to avoid parsing irrelevant GitHub data when checking
 tasks and configuring a board, without weakening identity or privacy checks.
 
