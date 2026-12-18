@@ -1,5 +1,7 @@
 # Faster, isolated CI verification
 
+**Verified on main**: #41. Issue #40 reached Done.
+
 As a maintainer I want fast feedback from the real Spec Kit installation test
 on every push and PR, even when GitHub archive downloads are unreliable.
 
