@@ -170,6 +170,8 @@ def sync(client, board, tasks):
         and (task.key not in known or known[task.key]["state"] != "closed")
     ]
     missing, sha = _missing_branches(client, active)
+    if active and board is not None:
+        board.load_remaining()
     for task in active:
         issue = known.get(task.key)
         section = render(client.repo, task)

@@ -119,6 +119,13 @@ class Flow(unittest.TestCase):
         self.assertFalse(self.git.writes)
         self.assertEqual(self.git.branches["task/001-T001"], "work")
 
+    def test_new_tasks_load_board_once_before_creating_issues_or_branches(self):
+        self.board.load_remaining.side_effect = RuntimeError("board unavailable")
+        with self.assertRaisesRegex(RuntimeError, "board unavailable"):
+            sync(self.git, self.board, self.tasks)
+        self.assertEqual(self.board.mock_calls, [call.load_remaining()])
+        self.assertFalse(self.git.writes)
+
     def test_unfinished_body_link_run_is_one_candidate(self):
         run = "[a](" * 4000
         matches = list(flow.BODY_LINK.finditer(run))

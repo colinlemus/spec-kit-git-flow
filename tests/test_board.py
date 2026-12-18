@@ -1,6 +1,11 @@
+import json
+import os
 import unittest
-from unittest.mock import Mock
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
 
+from spec_kit_github_flow.__main__ import main
 from spec_kit_github_flow.board import Board
 
 
@@ -89,6 +94,22 @@ class BoardTests(unittest.TestCase):
         )
         board.set_status("101", "Done")
         self.assertEqual(self.api.call_args.kwargs["option"], "4")
+
+    def test_load_remaining_resumes_once_and_disables_membership_queries(self):
+        self.api.side_effect = [
+            page(item("A", "1"), cursor="next"),
+            page(item("B", "2")),
+            {"addProjectV2ItemById": {"item": item("C", "0")}},
+        ]
+        board = Board(self.client, 5, lifecycle=True)
+        board.load_remaining()
+        board.load_remaining()
+        for issue in ("A", "B", "C"):
+            board.ensure_item(issue, "Backlog")
+        first, second, add = self.api.call_args_list
+        self.assertIsNone(first.kwargs["after"])
+        self.assertEqual(second.kwargs["after"], "next")
+        self.assertIn("addProjectV2ItemById", add.args[0])
 
     def test_lifecycle_on_10000_cards_reads_only_first_page_and_missing_issue(self):
         def read(query, **variables):
@@ -252,3 +273,146 @@ class BoardTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             board.ensure_item("I", "Unknown")
         self.api.assert_called_once()
+
+
+class BoardSyncTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        folder = root / "specs/001-demo"
+        folder.mkdir(parents=True)
+        (folder / "spec.md").write_text("# Demo")
+        self.tasks = folder / "tasks.md"
+        self.tasks.write_text("- [ ] T001 First")
+        event = root / "event"
+        payload = {"repository": {"full_name": "demo/tools"}, "ref": "refs/heads/main"}
+        event.write_text(json.dumps(payload))
+        env = {
+            "GITHUB_REPOSITORY": "demo/tools",
+            "GITHUB_EVENT_NAME": "workflow_dispatch",
+            "GITHUB_REF": payload["ref"],
+            "GITHUB_EVENT_PATH": str(event),
+            "GITHUB_WORKSPACE": str(root),
+            "GH_TOKEN": "repository",
+            "PROJECT_TOKEN": "board",
+            "PROJECT_NUMBER": "5",
+        }
+        self.enterContext(patch.dict(os.environ, env, clear=True))
+        self.issue = {
+            "number": 1,
+            "node_id": "9999",
+            "user": {"login": "demo"},
+            "body": "<!-- tools-spec-task:001:T001 -->",
+            "state": "open",
+        }
+        self.history = [[self.issue]]
+        self.pages = []
+        self.invalid_pages = {}
+        self.reads = []
+        self.writes = []
+        self.enterContext(
+            patch(
+                "spec_kit_github_flow.client.Client._api",
+                autospec=True,
+                side_effect=self.api,
+            )
+        )
+
+    def api(self, client, method, endpoint, data=None, *, write=False, **kwargs):
+        expected = "board" if endpoint == "graphql" else "repository"
+        self.assertEqual(client._token, expected)
+        if write:
+            self.writes.append((method, endpoint, len(self.pages)))
+            return
+        if endpoint == "graphql":
+            self.assertIn("projectV2(number:", data["query"])
+            start = len(self.pages) * 100
+            self.assertLess(start, 10000)
+            after = str(start) if start else None
+            self.assertEqual(
+                data["variables"], {"login": "demo", "number": 5, "after": after}
+            )
+            self.pages.append(after)
+            if after in self.invalid_pages:
+                return {"data": self.invalid_pages[after]}
+            end = start + 100
+            return {
+                "data": page(
+                    *(item(str(i), "2") for i in range(start, end)),
+                    cursor=str(end) if end < 10000 else None,
+                )
+            }
+        self.reads.append(endpoint.partition("?")[0])
+        if self.reads[-1] == "repos/demo/tools/issues":
+            return self.history
+        self.assertEqual(self.reads[-1], "repos/demo/tools/branches")
+        return [[{"name": "main", "commit": {"sha": "abc"}}]]
+
+    def test_inactive_sync_reads_only_first_page_and_history(self):
+        for event, checked, state in (
+            ("push", "x", "open"),
+            ("workflow_dispatch", " ", "closed"),
+        ):
+            with self.subTest(event=event):
+                self.pages.clear()
+                self.reads.clear()
+                os.environ["GITHUB_EVENT_NAME"] = event
+                self.tasks.write_text(f"- [{checked}] T001 First")
+                self.issue["state"] = state
+                main()
+                self.assertEqual(self.pages, [None])
+                self.assertEqual(self.reads, ["repos/demo/tools/issues"])
+                self.assertFalse(self.writes)
+
+    def test_checked_catalog_still_validates_late_issue_history(self):
+        self.tasks.write_text("- [x] T001 First")
+        self.history.append([dict(self.issue, number=2, state="closed")])
+        with self.assertRaisesRegex(ValueError, "Duplicate issues"):
+            main()
+        self.assertEqual(self.pages, [None])
+        self.assertFalse(self.writes)
+
+    def test_active_sync_preserves_last_card_and_finishes_reads_before_writes(self):
+        main()
+        self.assertEqual(len(self.pages), 100)
+        self.assertEqual(
+            self.writes,
+            [
+                ("PATCH", "repos/demo/tools/issues/1", 100),
+                ("POST", "repos/demo/tools/git/refs", 100),
+            ],
+        )
+
+    def test_inactive_sync_still_validates_first_page(self):
+        self.tasks.write_text("- [x] T001 First")
+        for invalid in (page(field=None), page(cursor=" "), page(public=True)):
+            with self.subTest(invalid=invalid):
+                self.pages.clear()
+                self.invalid_pages[None] = invalid
+                with self.assertRaises(RuntimeError):
+                    main()
+                self.assertEqual(self.pages, [None])
+                self.assertFalse(self.writes)
+
+    def test_invalid_later_pages_stop_active_sync_before_writes(self):
+        changed = page()
+        changed["user"]["projectV2"]["field"]["id"] = "replacement"
+        for invalid in (
+            {"user": None},
+            page(public=True),
+            page(closed=True),
+            page(id="changed"),
+            changed,
+            page(item(" ", "0")),
+            page(item("I", " ")),
+            page(field=None),
+            page(items=None),
+            page(cursor="100"),
+        ):
+            with self.subTest(invalid=invalid):
+                self.pages.clear()
+                self.writes.clear()
+                self.invalid_pages["200"] = invalid
+                with self.assertRaises(RuntimeError):
+                    main()
+                self.assertEqual(self.pages, [None, "100", "200"])
+                self.assertFalse(self.writes)

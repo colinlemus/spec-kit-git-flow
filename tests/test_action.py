@@ -34,13 +34,16 @@ class ActionTests(unittest.TestCase):
         self.assertNotIn("dummy", self.output.getvalue())
         self.assertNotIn("board-token", self.output.getvalue())
 
-    def test_reject_wrong_target_or_non_main_before_sync(self):
+    @patch("spec_kit_github_flow.__main__.Client._api")
+    def test_reject_wrong_target_or_non_main_before_remote_reads(self, api):
+        os.environ["PROJECT_TOKEN"] = "board-token"
         for field in ("GITHUB_REF", "GITHUB_REPOSITORY"):
             with (
                 patch.dict(os.environ, {field: "untrusted"}),
                 self.assertRaises(ValueError),
             ):
                 main()
+        api.assert_not_called()
         self.sync.assert_not_called()
 
     @patch("spec_kit_github_flow.__main__.react")
@@ -112,7 +115,7 @@ class ActionTests(unittest.TestCase):
 
     @patch("spec_kit_github_flow.__main__.react")
     @patch("spec_kit_github_flow.__main__.Board")
-    def test_only_lifecycle_events_use_targeted_board_reads_and_skip_checkout(
+    def test_start_with_one_page_and_skip_checkout_for_lifecycle_events(
         self, board, react
     ):
         os.environ["PROJECT_TOKEN"] = "board-token"
@@ -132,11 +135,13 @@ class ActionTests(unittest.TestCase):
                     {"repository": {"full_name": "demo/tools"}, "ref": ref}
                 )
                 main()
-                board.assert_called_once_with(ANY, 7, lifecycle=lifecycle)
+                board.assert_called_once_with(ANY, 7, lifecycle=True)
                 if lifecycle:
                     self.catalog.assert_not_called()
                     react.assert_called_once()
                     self.assertIsNot(board.call_args.args[0], react.call_args.args[0])
                 else:
-                    self.sync.assert_called_once()
+                    self.sync.assert_called_once_with(
+                        ANY, board.return_value, self.catalog.return_value
+                    )
                     react.assert_not_called()
