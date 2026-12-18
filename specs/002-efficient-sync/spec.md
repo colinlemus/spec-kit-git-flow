@@ -1,5 +1,7 @@
 # Efficient catalog and board synchronization
 
+**Verified on main**: #21, #20, #22 and #23. All four task issues reached Done.
+
 As a maintainer with years of tasks, I want to publish and update work without
 paying for a full branch or project scan every time. A faster run must have the
 same task identities, blocker order, status decisions and safe retry behavior.
