@@ -14,11 +14,12 @@ from spec_kit_github_flow.client import Client
 from spec_kit_github_flow.flow import branch, catalog, validate
 from spec_kit_github_flow.setup_board import setup_board
 
-ACTION = "cf38509f1b664aeb2a902b0c786cebc7fc626af0"
+ACTION = "d79e7cc6b293695acdfd12507d07487c0469558c"
 RELEASED_WORKFLOWS = {
     "0.1.0": "55e3a75ce0c0d26ab431b3e24caaa3f2e179884f78a6f0e71620174df516b8fe",
     "0.2.0": "e7188ad9900d3ec99b7e77ce660d3350c590774332c1a07eef6adec3ff27c989",
     "0.3.0": "ee6a7b8a4011ce6e88d99c24a830fcc7bc942ed141da0ffc6fe06be0840425f8",
+    "002-efficient-sync": "da121e4cd69fc5f41ff8971710c10b436cdb7bf5a2a8777e63d454c14593af2b",
 }
 WORKFLOW = ".github/workflows/speckit.yml"
 VARIABLE = "SPECKIT_PROJECT_NUMBER"
@@ -138,7 +139,7 @@ def configure(client):
             raise ValueError(
                 "Review the existing project number; refusing to overwrite it"
             )
-        Board(client, int(number))
+        Board(client, int(number), lifecycle=True)
     else:
         number = str(setup_board(client))
         client.rest("POST", "/actions/variables", {"name": VARIABLE, "value": number})

@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 import github_flow as flow
+from spec_kit_github_flow.board import STATUSES
 
 
 class ExtensionTests(unittest.TestCase):
@@ -44,16 +45,62 @@ class ExtensionTests(unittest.TestCase):
         self.assertEqual(dispatch.call_args.args[1].repo, "demo/sample")
         self.assertEqual(run.call_args.args[0], ["git", "remote", "get-url", "origin"])
 
-    @patch("github_flow.Board")
-    def test_existing_board_and_label_need_no_changes(self, board):
-        client = Mock()
+    def configured_client(self):
+        client = Mock(owner="demo")
         client.rest.return_value = {
             "variables": [{"name": "SPECKIT_PROJECT_NUMBER", "value": "11"}]
         }
+        return client
+
+    def test_setup_reads_only_one_project_page_for_10000_cards(self):
+        def read(query, *, login, number, after):
+            self.assertTrue(query.startswith("query"))
+            self.assertEqual((login, number), ("demo", 11))
+            start = int(after or 0)
+            end = start + 100
+            project = {
+                "id": "project",
+                "public": False,
+                "closed": False,
+                "field": {
+                    "id": "status",
+                    "options": [{"id": s, "name": s} for s in STATUSES],
+                },
+                "items": {
+                    "nodes": [
+                        {"id": f"item-{i}", "content": None} for i in range(start, end)
+                    ],
+                    "pageInfo": {"hasNextPage": end < 10000, "endCursor": str(end)},
+                },
+            }
+            return {"user": {"projectV2": project}}
+
+        client = self.configured_client()
+        client.graphql.side_effect = read
         client.pages.return_value = [{"name": "speckit"}]
         flow.configure(client)
-        board.assert_called_once_with(client, 11)
+        self.assertEqual(client.graphql.call_count, 1)
+        self.assertIsNone(client.graphql.call_args.kwargs["after"])
         self.assertTrue(all(c.args[0] == "GET" for c in client.rest.call_args_list))
+
+    def test_invalid_existing_project_stops_setup_before_writes(self):
+        for project, error in (
+            (None, "accessible"),
+            ({"public": True, "closed": False}, "private"),
+            ({"public": False, "closed": True}, "open"),
+            ({"id": "p", "public": False, "closed": False}, "Missing project Status"),
+        ):
+            with self.subTest(project=project):
+                client = self.configured_client()
+                client.graphql.return_value = {"user": {"projectV2": project}}
+                with self.assertRaisesRegex(RuntimeError, error):
+                    flow.configure(client)
+                client.graphql.assert_called_once()
+                self.assertTrue(client.graphql.call_args.args[0].startswith("query"))
+                client.rest.assert_called_once_with(
+                    "GET", "/actions/variables?per_page=100&page=1"
+                )
+                client.pages.assert_not_called()
 
     def test_preview_rejects_cycle_outside_selected_feature(self):
         other = self.root / "specs/002-other"
@@ -101,8 +148,11 @@ class ExtensionTests(unittest.TestCase):
         v030 = flow.workflow().replace(
             flow.ACTION, "e1911b8231e0ddbf6035e80855747056cad9da70"
         )
+        efficient_sync = flow.workflow().replace(
+            flow.ACTION, "cf38509f1b664aeb2a902b0c786cebc7fc626af0"
+        )
         self.workflow.parent.mkdir(parents=True)
-        for old in (original, previous, v030):
+        for old in (original, previous, v030, efficient_sync):
             for altered in (old + "custom: keep\n", old.replace("@", "@unknown")):
                 self.workflow.write_text(altered)
                 with self.assertRaises(ValueError):
