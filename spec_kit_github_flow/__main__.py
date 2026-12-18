@@ -15,24 +15,25 @@ def main():
         raise ValueError("Event is for another repository")
     client = Client(repo, os.environ["GH_TOKEN"])
     token = os.environ.get("PROJECT_TOKEN")
-    number = os.environ.get("PROJECT_NUMBER")
-    board = Board(Client(repo, token), int(number)) if token and number else None
+    board = None
+    if token:
+        number = os.environ.get("PROJECT_NUMBER", "")
+        if not number.isdecimal() or int(number) < 1:
+            raise ValueError("Expected a positive SPECKIT_PROJECT_NUMBER")
+        board = Board(Client(repo, token), int(number))
+    else:
+        print(
+            "::warning::Skipping board updates. Configure SPECKIT_PROJECT_TOKEN "
+            "and SPECKIT_PROJECT_NUMBER for GitHub Projects."
+        )
     if event == "workflow_dispatch" or (
         event == "push" and payload["ref"] == "refs/heads/main"
     ):
         if os.environ["GITHUB_REF"] != "refs/heads/main":
             raise ValueError("Sync must run on main")
         sync(client, board, catalog(Path(os.environ["GITHUB_WORKSPACE"]) / "specs"))
-        if not board:
-            print(
-                "::warning::Repository synced without Projects. Configure SPECKIT_PROJECT_TOKEN and SPECKIT_PROJECT_NUMBER."
-            )
-    elif board:
-        react(client, board, event, payload)
     else:
-        raise RuntimeError(
-            "Board updates require SPECKIT_PROJECT_TOKEN and SPECKIT_PROJECT_NUMBER"
-        )
+        react(client, board, event, payload)
 
 
 if __name__ == "__main__":
