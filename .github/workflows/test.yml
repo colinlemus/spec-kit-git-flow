@@ -11,8 +11,13 @@ jobs:
           persist-credentials: false
       - name: Install the supported Spec Kit CLI in an isolated environment
         run: |
-          python3 -m venv "$RUNNER_TEMP/cli"
-          "$RUNNER_TEMP/cli/bin/pip" install "https://github.com/github/spec-kit/archive/f1a548a39dba4e5e8600de1d2e0d3ff0c468d2a9.zip"
-          echo "$RUNNER_TEMP/cli/bin" >> "$GITHUB_PATH"
-      - run: specify version
+          python3 -m venv --without-pip "$RUNNER_TEMP/cli"
+          python3 -m pip --python "$RUNNER_TEMP/cli" install --disable-pip-version-check --only-binary=:all: \
+            'https://files.pythonhosted.org/packages/4c/b6/e2108ebc904583847af0ef405eff568cf3b4da59066e7919c645e1740408/specify_cli-1.0.13-py3-none-any.whl#sha256=7a7f7bfed39cfa36ce7d33a059af53381d9a84f98f0263a5c3a93b06383c0adb'
+          echo "SPECIFY_TEST_CLI=$RUNNER_TEMP/cli/bin/specify" >> "$GITHUB_ENV"
+      - name: Verify the installed Spec Kit CLI
+        run: |
+          version=$("$SPECIFY_TEST_CLI" --version)
+          echo "$version"
+          test "$version" = 'specify 1.0.13'
       - run: python3 -B -m unittest discover -s tests -v
