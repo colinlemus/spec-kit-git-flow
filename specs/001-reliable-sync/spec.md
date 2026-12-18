@@ -1,6 +1,6 @@
 # Feature specification: Reliable task publication and recovery
 
-**Feature branch**: `001-reliable-sync` · **Created**: 2026-12-18
+**Feature branch**: `001-reliable-sync` · **Created**: 2026-12-18 · **Status**: Verified on main
 
 A maintainer should be able to publish a checklist in a public repository
 without strangers claiming tasks, inconsistent blockers or duplicate writes
