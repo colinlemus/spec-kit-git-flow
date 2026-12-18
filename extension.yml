@@ -2,12 +2,12 @@ schema_version: "1.0"
 extension:
   id: github-flow
   name: Spec Kit GitHub Flow
-  version: "0.1.0"
+  version: "0.2.0"
   description: Publish Spec Kit tasks through GitHub Actions with an issue, branch, dependency links and a private Projects card for each open task.
   category: integration
   effect: read-write
   author: colinlemus
-  repository: https://github.com/colinlemus/speckit-github
+  repository: https://github.com/colinlemus/spec-kit-github-flow
 requires:
   speckit_version: ">=1.0.13"
   tools:

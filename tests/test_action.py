@@ -3,7 +3,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from speckit_github.__main__ import main
+from spec_kit_github_flow.__main__ import main
 
 
 class ActionTests(unittest.TestCase):
@@ -24,8 +24,8 @@ class ActionTests(unittest.TestCase):
                 return_value=json.dumps({"repository": {"full_name": "demo/tools"}}),
             )
         )
-        self.sync = self.enterContext(patch("speckit_github.__main__.sync"))
-        self.catalog = self.enterContext(patch("speckit_github.__main__.catalog"))
+        self.sync = self.enterContext(patch("spec_kit_github_flow.__main__.sync"))
+        self.catalog = self.enterContext(patch("spec_kit_github_flow.__main__.catalog"))
 
     def test_reject_wrong_target_or_non_main_before_sync(self):
         for field in ("GITHUB_REF", "GITHUB_REPOSITORY"):
@@ -46,8 +46,8 @@ class ActionTests(unittest.TestCase):
         ):
             main()
 
-    @patch("speckit_github.__main__.react")
-    @patch("speckit_github.__main__.Board")
+    @patch("spec_kit_github_flow.__main__.react")
+    @patch("spec_kit_github_flow.__main__.Board")
     def test_events_do_not_read_checkout(self, board, react):
         with patch.dict(
             os.environ,

@@ -1,4 +1,4 @@
-"""Spec Kit extension commands, run from a consuming project root."""
+"""Spec Kit GitHub Flow commands, run from a consuming project root."""
 
 import argparse
 import base64
@@ -8,12 +8,12 @@ import re
 import subprocess
 from pathlib import Path
 
-from speckit_github.board import Board
-from speckit_github.client import Client
-from speckit_github.flow import branch, catalog, validate
-from speckit_github.setup_board import setup_board
+from spec_kit_github_flow.board import Board
+from spec_kit_github_flow.client import Client
+from spec_kit_github_flow.flow import branch, catalog, validate
+from spec_kit_github_flow.setup_board import setup_board
 
-ACTION = "59be63b7727fbdc1dcf16414bc8b7bcf32f4b749"
+ACTION = "141f9bca43ecc59e6b762049ac722ca3dc582195"
 WORKFLOW = ".github/workflows/speckit.yml"
 VARIABLE = "SPECKIT_PROJECT_NUMBER"
 GUIDANCE = """## Spec Kit GitHub Flow
@@ -35,6 +35,17 @@ def workflow():
     return template.replace("REPLACE_WITH_REVIEWED_COMMIT_SHA", ACTION)
 
 
+def original_workflow():
+    return (
+        workflow()
+        .replace("name: Spec Kit GitHub Flow", "name: Spec Kit tasks")
+        .replace(
+            f"colinlemus/spec-kit-github-flow@{ACTION}",
+            "colinlemus/speckit-github@59be63b7727fbdc1dcf16414bc8b7bcf32f4b749",
+        )
+    )
+
+
 def setup(root):
     changes = {}
     for filename in (WORKFLOW, "AGENTS.md", ".specify/memory/constitution.md"):
@@ -43,19 +54,22 @@ def setup(root):
             raise ValueError(f"Refusing linked setup path: {filename}")
         old = target.read_text(encoding="utf-8") if target.exists() else ""
         if filename == WORKFLOW:
-            if target.exists() and old != workflow():
+            if not target.exists() or old == original_workflow():
+                changes[target] = workflow()
+            elif old != workflow():
                 raise ValueError(
                     f"Review existing {filename}; it differs from the pinned workflow"
                 )
-            if not target.exists():
-                changes[target] = workflow()
         elif "## Spec Kit GitHub Flow" not in old:
             changes[target] = (
                 "\n" if old.endswith("\n") else "\n\n" if old else ""
             ) + GUIDANCE
     for target, text in changes.items():
         target.parent.mkdir(parents=True, exist_ok=True)
-        with target.open("a" if target.exists() else "x", encoding="utf-8") as f:
+        mode = "x"
+        if target.exists():
+            mode = "w" if target == root / WORKFLOW else "a"
+        with target.open(mode, encoding="utf-8") as f:
             f.write(text)
         print("Updated", target.relative_to(root))
     print("Review the workflow and guidance before merging.")
@@ -87,7 +101,7 @@ def publish(root):
         blockers = ", ".join(task.dependencies) or "none"
         print(f"{task.key} → {branch(task.key)}; dependencies: {blockers}")
     if not (root / WORKFLOW).is_file():
-        print("Run GitHub Flow setup before publishing.")
+        print("Run Spec Kit GitHub Flow setup before publishing.")
     print(
         "Preview only. Publish spec.md and tasks.md by PR to main to trigger GitHub sync."
     )

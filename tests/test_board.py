@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import Mock
 
-from speckit_github.board import Board
+from spec_kit_github_flow.board import Board
 
 
 def item(issue, option=None):

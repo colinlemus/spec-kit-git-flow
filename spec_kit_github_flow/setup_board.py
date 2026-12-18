@@ -84,7 +84,8 @@ def _create(client, owner, repo, title):
 
 
 def setup_board(client: Client) -> int:
-    title = f"{client.name.upper()} Spec Tasks"
+    title = f"{client.name.upper()} · Spec Kit GitHub Flow"
+    titles = {title.casefold(), f"{client.name} Spec Tasks".casefold()}
     matches = []
     after = None
     while True:
@@ -96,9 +97,7 @@ def setup_board(client: Client) -> int:
             raise RuntimeError("Expected an accessible user-owned repository")
         projects = user["projectsV2"]
         matches.extend(
-            p["id"]
-            for p in projects["nodes"]
-            if p["title"].casefold() == title.casefold()
+            p["id"] for p in projects["nodes"] if p["title"].casefold() in titles
         )
         info = projects["pageInfo"]
         if not info["hasNextPage"]:
@@ -114,7 +113,7 @@ def setup_board(client: Client) -> int:
     project = _private_project(client.graphql(_CHECK, project=project_id).get("node"))
     options = (project.get("field") or {}).get("options", [])
     if (
-        project["title"] != title
+        project["title"].casefold() not in titles
         or not set(STATUSES).issubset(o["name"] for o in options)
         or not any(r["id"] == repo["id"] for r in project["repositories"]["nodes"])
         or not any(v["layout"] == "BOARD_LAYOUT" for v in project["views"]["nodes"])
@@ -127,7 +126,7 @@ def setup_board(client: Client) -> int:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Create or verify a private Spec Tasks board"
+        description="Create or verify a private Spec Kit GitHub Flow board"
     )
     parser.add_argument("repository", metavar="owner/repo")
     args = parser.parse_args(argv)

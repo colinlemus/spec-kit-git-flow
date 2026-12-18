@@ -1,6 +1,6 @@
 import unittest
 
-from speckit_github.tasks import parse
+from spec_kit_github_flow.tasks import parse
 
 
 class TaskTests(unittest.TestCase):

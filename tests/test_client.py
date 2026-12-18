@@ -4,12 +4,12 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from speckit_github.client import Client
+from spec_kit_github_flow.client import Client
 
 
 class ClientTests(unittest.TestCase):
     def setUp(self):
-        run = patch("speckit_github.client.subprocess.run")
+        run = patch("spec_kit_github_flow.client.subprocess.run")
         self.run = run.start()
         self.addCleanup(run.stop)
         self.run.return_value = subprocess.CompletedProcess([], 0, '{"number":1}', "")
@@ -79,8 +79,8 @@ class ClientTests(unittest.TestCase):
             with self.subTest(response=response), self.assertRaises(RuntimeError):
                 list(self.client.pages("/issues"))
 
-    @patch("speckit_github.client.time.sleep")
-    @patch("speckit_github.client.time.monotonic", return_value=30)
+    @patch("spec_kit_github_flow.client.time.sleep")
+    @patch("spec_kit_github_flow.client.time.monotonic", return_value=30)
     def test_mutation_pacing_shared_with_rest_but_not_reads(self, monotonic, sleep):
         self.client.rest("PATCH", "/issues/1", {"state": "closed"})
         self.run.return_value.stdout = '{"data":{"viewer":{"id":"A"}}}'

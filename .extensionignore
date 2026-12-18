@@ -6,6 +6,6 @@
 !commands/
 commands/?*
 !commands/*.md
-!speckit_github/
-speckit_github/?*
-!speckit_github/*.py
+!spec_kit_github_flow/
+spec_kit_github_flow/?*
+!spec_kit_github_flow/*.py
