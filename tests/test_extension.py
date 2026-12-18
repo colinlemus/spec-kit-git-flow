@@ -55,6 +55,26 @@ class ExtensionTests(unittest.TestCase):
         board.assert_called_once_with(client, 11)
         self.assertTrue(all(c.args[0] == "GET" for c in client.rest.call_args_list))
 
+    def test_preview_rejects_cycle_outside_selected_feature(self):
+        other = self.root / "specs/002-other"
+        other.mkdir()
+        (other / "spec.md").write_text("# Other")
+        (other / "tasks.md").write_text(
+            "- [ ] T001 First (depends on T002)\n- [ ] T002 Next (depends on T001)"
+        )
+        with self.assertRaisesRegex(ValueError, "cycle") as caught:
+            flow.publish(self.root)
+        for key in ("002:T001", "002:T002"):
+            self.assertIn(key, str(caught.exception))
+
+    def test_long_forward_chain_with_shared_blocker(self):
+        rows = [
+            f"- [ ] T{i:03} Step (depends on T{i + 1:03} and T1500)"
+            for i in range(1, 1500)
+        ]
+        (self.feature / "tasks.md").write_text("\n".join([*rows, "- [ ] T1500 End"]))
+        flow.validate(flow.catalog(self.root / "specs"))
+
     def test_local_setup_preserves_guidance_and_installs_once(self):
         flow.setup(self.root)
         first = [p.read_bytes() for p in (self.rules, self.agents, self.workflow)]

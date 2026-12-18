@@ -1,4 +1,5 @@
 import re
+from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from urllib.parse import quote, urljoin
 
@@ -51,6 +52,11 @@ def validate(tasks):
             raise ValueError(f"Invalid dependencies for {task.key}")
         if any(token in task.text for token in (START, END, "-spec-task:")):
             raise ValueError("Task contains a reserved marker")
+    graph = {task.key: task.dependencies for task in tasks}
+    try:
+        TopologicalSorter(graph).prepare()
+    except CycleError as exc:
+        raise ValueError("Dependency cycle: " + " -> ".join(exc.args[1])) from exc
 
 
 def issue_key(client, issue):
