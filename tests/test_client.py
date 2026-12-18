@@ -79,6 +79,51 @@ class ClientTests(unittest.TestCase):
         self.assertIn("--paginate", args)
         self.assertIn("--slurp", args)
 
+    @patch("spec_kit_github_flow.client.time.sleep")
+    def test_issue_history_projects_all_pages_after_retry(self, sleep):
+        issue = {
+            "id": 9007199254740993,
+            "number": 42,
+            "node_id": "I42",
+            "state": "closed",
+            "title": "[001 T001] naïve",
+            "body": "notes\r\n猫\u2028more\u0085text",
+            "labels": [{"name": "priority"}],
+            "user": {"login": "my-org"},
+        }
+        other = dict(issue, number=43, state="open", labels=[])
+        pages = ([issue], [], [other])
+        output = "".join(json.dumps(page, ensure_ascii=False) + "\n" for page in pages)
+        self.run.side_effect = [
+            http_failure(503, '[{"id":1}]\n'),
+            subprocess.CompletedProcess([], 0, output, ""),
+        ]
+        self.assertEqual(list(self.client.issue_history()), [issue, other])
+        sleep.assert_called_once_with(1)
+        args = self.run.call_args.args[0]
+        self.assertIn(
+            "repos/my-org/.github/issues?state=all&sort=created&direction=asc&per_page=100",
+            args,
+        )
+        self.assertIn("--paginate", args)
+        self.assertNotIn("--slurp", args)
+        query = args[args.index("--jq") + 1]
+        self.assertIn('has("pull_request") | not', query)
+        for field in issue:
+            self.assertRegex(query, rf"\b{field}\b")
+        self.assertIn(".user.login", query)
+        self.assertIn("@json", query)
+        self.assertNotIn("my-org", query)
+
+    def test_issue_history_distinguishes_empty_page_from_invalid_output(self):
+        self.run.return_value.stdout = "[]\n"
+        self.assertEqual(list(self.client.issue_history()), [])
+        for output in ("", "\n", "[]\n\n", "[]\n{}", "[]\n[null]", "[]\n[secret-token"):
+            self.run.return_value.stdout = output
+            with self.subTest(output=output), self.assertRaises(RuntimeError) as error:
+                list(self.client.issue_history())
+            self.assertNotIn("secret-token", str(error.exception))
+
     def test_incomplete_or_invalid_pages_fail_closed(self):
         for response in ("", "not-json", "{}", "[{}]", "[[{}],[1]]"):
             self.run.return_value.stdout = response
