@@ -13,7 +13,7 @@ from spec_kit_github_flow.client import Client
 from spec_kit_github_flow.flow import branch, catalog, validate
 from spec_kit_github_flow.setup_board import setup_board
 
-ACTION = "59be63b7727fbdc1dcf16414bc8b7bcf32f4b749"
+ACTION = "141f9bca43ecc59e6b762049ac722ca3dc582195"
 WORKFLOW = ".github/workflows/speckit.yml"
 VARIABLE = "SPECKIT_PROJECT_NUMBER"
 GUIDANCE = """## Spec Kit GitHub Flow
