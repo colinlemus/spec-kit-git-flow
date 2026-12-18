@@ -172,7 +172,7 @@ class Flow(unittest.TestCase):
         react(
             self.git,
             self.board,
-            "pull_request_target",
+            "pull_request",
             {"action": "opened", "pull_request": self.pr},
         )
         react(
@@ -205,7 +205,7 @@ class Flow(unittest.TestCase):
         react(
             self.git,
             self.board,
-            "pull_request_target",
+            "pull_request",
             {"action": "opened", "pull_request": self.pr},
         )
         self.assertIn("Refs #5", self.git.comments[0]["body"])
