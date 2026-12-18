@@ -2,11 +2,11 @@ name: Spec Kit GitHub Flow
 description: Connect Spec Kit checklists with GitHub issues, task branches and a private Project.
 inputs:
   project-number:
-    description: User-owned GitHub Project number
-    required: true
+    description: User-owned GitHub Project number (required with project-token)
+    required: false
   project-token:
     description: Token with Projects write access and repository issue read access
-    required: true
+    required: false
 runs:
   using: composite
   steps:
