@@ -8,6 +8,7 @@ from .tasks import parse
 KEY = r"([0-9]{3,}):([A-Z][0-9]{2,})"
 MARK = re.compile(r"<!-- ([a-z0-9_.-]+)-spec-task:" + KEY + r" -->")
 BRANCH = re.compile(r"task/" + KEY.replace(":", "-"))
+BODY_LINK = re.compile(r"\]\(([^\s)]+)(\))?")
 START, END = "<!-- speckit:start -->", "<!-- speckit:end -->"
 LABEL = "speckit"
 PR_EVENTS = {"pull_request", "pull_request_target"}
@@ -99,9 +100,14 @@ def render(repo, task):
     folder = f"{url}/blob/main/specs/{task.folder}/"
     ref = branch(task.key)
     source = f"[{task.folder}]({folder}spec.md) · [{task.code}]({folder}tasks.md#L{task.line})"
-    details = re.sub(
-        r"\]\(([^\s)]+)\)", lambda m: "](" + urljoin(folder, m[1]) + ")", task.text
-    )
+
+    def resolve(match):
+        destination, closing = match.groups()
+        if not closing:
+            return match[0]
+        return "](" + urljoin(folder, destination) + ")"
+
+    details = BODY_LINK.sub(resolve, task.text)
     return f"{START}\n{source} · [Branch: {ref}]({url}/tree/{ref})\n\n{details}\n{END}"
 
 

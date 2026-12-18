@@ -2,8 +2,10 @@ import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
+from urllib.parse import urljoin
 
+from spec_kit_github_flow import flow
 from spec_kit_github_flow.client import Client
 from spec_kit_github_flow.flow import catalog, react, sync
 from spec_kit_github_flow.tasks import parse
@@ -116,6 +118,37 @@ class Flow(unittest.TestCase):
         sync(self.git, self.board, self.tasks)
         self.assertFalse(self.git.writes)
         self.assertEqual(self.git.branches["task/001-T001"], "work")
+
+    def test_unfinished_body_link_run_is_one_candidate(self):
+        run = "[a](" * 4000
+        matches = list(flow.BODY_LINK.finditer(run))
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0].span(), (2, len(run)))
+
+    def test_sync_resolves_only_complete_body_links_and_preserves_notes(self):
+        sync(self.git, None, self.tasks[:1])
+        issue = self.git.data[0]
+        note = "[Human](notes.md)"
+        issue["body"] += "\n" + note
+        literal = "[empty]() [broken](two words) [a]([b](missing\u2003"
+        tasks = parse(
+            "001-search",
+            f"- [ ] T001 {literal}[doc](doc.md) [nested](a(b)c) [tail](open",
+        )
+        folder = "https://github.com/demo/tools/blob/main/specs/001-search/"
+        with patch("spec_kit_github_flow.flow.urljoin", wraps=urljoin) as join:
+            sync(self.git, None, tasks)
+        self.assertEqual(
+            join.call_args_list, [call(folder, "doc.md"), call(folder, "a(b")]
+        )
+        self.assertIn(
+            f"\n\n{literal}[doc]({folder}doc.md) [nested]({folder}a(b)c) [tail](open\n{flow.END}",
+            issue["body"],
+        )
+        self.assertTrue(issue["body"].endswith("\n" + note))
+        self.git.writes.clear()
+        sync(self.git, None, tasks)
+        self.assertFalse(self.git.writes)
 
     def test_inactive_catalog_skips_branches_and_rendering(self):
         issue = self.git.add_issue("demo", body="<!-- tools-spec-task:001:T001 -->")
