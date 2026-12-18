@@ -2,6 +2,7 @@ import tracemalloc
 import unittest
 from unittest.mock import patch
 
+from spec_kit_github_flow import tasks
 from spec_kit_github_flow.tasks import parse
 
 
@@ -55,9 +56,41 @@ Not part of the task.
             ("002:T039", "002:T041", "002:T042", "002:T043", "002:T044"),
         )
         self.assertEqual(task.title, "[002 T047] Wire commands")
-        for span in ("T999-T001", "T001-T99999999", "T001-D05"):
-            with self.subTest(span=span), self.assertRaises(ValueError):
-                parse("002-demo", f"- [ ] T003 Task depends on {span}")
+
+    def test_expand_each_resolved_range_once_per_task(self):
+        repeated = ", ".join(["T001-T002"] * 100)
+        with patch.object(tasks, "range", wraps=range, create=True) as expand:
+            first, second = parse(
+                "002-demo",
+                f"- [ ] T011 Work (depends on {repeated})\n"
+                "  Depends on 002:T001–T002, 003:T001-T002, T0001-T0002, "
+                "T001-T0002, T001-T002 and on T009.\n"
+                "- [ ] T012 More work (depends on T001-T002)",
+            )
+        self.assertEqual(expand.call_count, 5)
+        self.assertEqual(
+            first.dependencies,
+            (
+                "002:T001",
+                "002:T002",
+                "003:T001",
+                "003:T002",
+                "002:T0001",
+                "002:T0002",
+                "002:T009",
+            ),
+        )
+        self.assertEqual(second.dependencies, ("002:T001", "002:T002"))
+
+    def test_invalid_ranges_after_repeated_ranges_still_fail(self):
+        for span in ("T999-T001", "T001-T99999999", "T001-D05", "T001-T1001"):
+            with (
+                self.subTest(span=span),
+                self.assertRaisesRegex(
+                    ValueError, "Invalid or excessive dependency range"
+                ),
+            ):
+                parse("002-demo", f"- [ ] T004 Depends on T001-T002, T001-T002, {span}")
 
     def test_overlapping_ranges_keep_first_qualified_occurrence(self):
         (task,) = parse(
@@ -138,6 +171,26 @@ Not part of the task.
         self.assertEqual(tasks[-1].text, "P2: Test case")
         with self.assertRaises(ValueError):
             parse("003-another-project", "- [ ] P1: Unstable ID")
+
+    def test_unfinished_title_link_consumes_the_tail_once(self):
+        tail = "[a](" * 4000
+        self.assertEqual(
+            [m.span() for m in tasks._TITLE_LINK.finditer(tail)], [(0, len(tail))]
+        )
+        (task,) = parse("001-demo", "- [ ] T001 " + tail)
+        self.assertEqual(task.title, "[001 T001] " + tail[:115] + "…")
+        self.assertEqual(task.text, tail)
+
+    def test_title_link_boundaries(self):
+        for description, expected in (
+            ("[P] [US1] [empty]()  [a b](url with spaces).", "[empty]() a b"),
+            ("[outer]([inner](url)) [next](x)", "outer) next"),
+            ("[ok](url) [broken](  [tail](", "ok [broken]( [tail]("),
+        ):
+            with self.subTest(description=description):
+                (task,) = parse("001-demo", "- [ ] T001 " + description)
+                self.assertEqual(task.title, "[001 T001] " + expected)
+                self.assertEqual(task.text, description)
 
     def test_titles_that_fit_after_normalization_skip_wrapping(self):
         with patch("spec_kit_github_flow.tasks.textwrap.shorten") as shorten:

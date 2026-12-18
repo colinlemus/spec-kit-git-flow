@@ -16,6 +16,7 @@ class Task:
 
 
 _TITLE_WIDTH = 116
+_TITLE_LINK = re.compile(r"\[([^][\n]+)\]\([^)]+(\))?")
 _CODE = r"(?:T[0-9]{3,}|[DERA][0-9]{2,})"
 _CHECKBOX_START = re.compile(
     r"^\s*[-*+]\s*\[(?![^][]+\]\()(?:[^\]]?\]|[ xX](?:\s|$)|[^][]+\]\s+[A-Z][0-9]+)"
@@ -29,20 +30,22 @@ _SEPARATOR = re.compile(r"(?:,\s*(?:and\s+)?|\s+and\s+)(?:on\s+)?", re.IGNORECAS
 
 def _dependencies(spec: str, text: str) -> tuple[str, ...]:
     keys = {}
+    expanded = set()
     for clause in _DEPENDS.finditer(text):
         pos = clause.end()
         while ref := _REFERENCE.match(text, pos):
             prefix, code, last = ref.groups()
             target = prefix or spec
-            if last:
+            if not last:
+                keys[f"{target}:{code}"] = None
+            elif (target, code, last) not in expanded:
                 start, stop = int(code[1:]), int(last[1:])
                 if code[0] != last[0] or not 0 <= stop - start < 1000:
                     raise ValueError(f"Invalid or excessive dependency range: {ref[0]}")
                 width = len(code) - 1
                 for n in range(start, stop + 1):
                     keys[f"{target}:{code[0]}{n:0{width}d}"] = None
-            else:
-                keys[f"{target}:{code}"] = None
+                expanded.add((target, code, last))
             separator = _SEPARATOR.match(text, ref.end())
             if not separator:
                 break
@@ -52,7 +55,7 @@ def _dependencies(spec: str, text: str) -> tuple[str, ...]:
 
 def _title(spec: str, code: str, description: str) -> str:
     summary = re.sub(r"^(?:\[(?:P|US[0-9]+)\]\s*)+", "", description)
-    summary = re.sub(r"\[([^][\n]+)\]\([^)]+\)", r"\1", summary)
+    summary = _TITLE_LINK.sub(lambda m: m[1] if m[2] else m[0], summary)
     summary = re.sub(r"[*~`]", "", summary)
     summary = re.split(r" \(depends on | \(FR-[0-9]", summary, flags=re.IGNORECASE)[
         0
