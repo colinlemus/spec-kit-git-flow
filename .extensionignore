@@ -1,0 +1,11 @@
+/*
+!extension.yml
+!README.md
+!example.yml
+!github_flow.py
+!commands/
+commands/?*
+!commands/*.md
+!speckit_github/
+speckit_github/?*
+!speckit_github/*.py
