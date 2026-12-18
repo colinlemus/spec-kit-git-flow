@@ -183,13 +183,13 @@ class Flow(unittest.TestCase):
         sync(self.git, None, self.tasks)
         event = {"action": "opened", "pull_request": self.pr}
         for _ in range(2):
-            react(self.git, None, "pull_request_target", event)
+            react(self.git, None, "pull_request", event)
         self.assertEqual(
             self.git.comments, [{"body": "Refs #1 · Spec Kit task 001:T001"}]
         )
         self.pr["head"]["repo"]["full_name"] = "fork/tools"
         self.git.comments.clear()
-        react(self.git, None, "pull_request_target", event)
+        react(self.git, None, "pull_request", event)
         self.assertFalse(self.git.comments)
 
     def test_repository_only_status_events_do_not_contact_github(self):
@@ -197,7 +197,7 @@ class Flow(unittest.TestCase):
         for event, data in [
             ("push", {"ref": "refs/heads/task/001-T001"}),
             ("issues", {"action": "closed", "issue": {}}),
-            ("pull_request_target", {"action": "closed", "pull_request": self.pr}),
+            ("pull_request", {"action": "closed", "pull_request": self.pr}),
         ]:
             react(client, None, event, data)
         self.assertFalse(client.mock_calls)
@@ -207,7 +207,7 @@ class Flow(unittest.TestCase):
         react(
             self.git,
             self.board,
-            "pull_request_target",
+            "pull_request",
             {"action": "opened", "pull_request": self.pr},
         )
         react(
@@ -240,7 +240,7 @@ class Flow(unittest.TestCase):
         react(
             self.git,
             self.board,
-            "pull_request_target",
+            "pull_request",
             {"action": "opened", "pull_request": self.pr},
         )
         self.assertIn("Refs #5", self.git.comments[0]["body"])

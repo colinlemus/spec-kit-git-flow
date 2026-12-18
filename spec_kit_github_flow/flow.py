@@ -10,6 +10,7 @@ MARK = re.compile(r"<!-- ([a-z0-9_.-]+)-spec-task:" + KEY + r" -->")
 BRANCH = re.compile(r"task/" + KEY.replace(":", "-"))
 START, END = "<!-- speckit:start -->", "<!-- speckit:end -->"
 LABEL = "speckit"
+PR_EVENTS = {"pull_request", "pull_request_target"}
 
 
 def catalog(root: Path):
@@ -185,7 +186,7 @@ def sync(client, board, tasks):
 
 def react(client, board, event, data):
     action = data.get("action")
-    if board is None and (event != "pull_request_target" or action == "closed"):
+    if board is None and (event not in PR_EVENTS or action == "closed"):
         return
     if event == "issues":
         if action not in ("closed", "reopened"):
@@ -203,7 +204,7 @@ def react(client, board, event, data):
         if data.get("created") or data.get("deleted"):
             return
         ref = data["ref"].removeprefix("refs/heads/")
-    elif event == "pull_request_target":
+    elif event in PR_EVENTS:
         pr = data["pull_request"]
         if (pr["head"].get("repo") or {}).get("full_name") != client.repo or pr["base"][
             "ref"
