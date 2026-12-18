@@ -113,6 +113,18 @@ class Flow(unittest.TestCase):
                 sync(self.git, self.board, tasks)
         self.assertFalse(self.git.writes)
 
+    def test_cross_spec_cycle_including_checked_history_blocks_all_writes(self):
+        tasks = parse("001-first", "- [ ] T001 A (depends on 002:T002)")
+        tasks += parse("002-second", "- [x] T002 B (depends on 001:T001)")
+        self.git.pages = Mock(wraps=self.git.pages)
+        with self.assertRaisesRegex(ValueError, "cycle") as caught:
+            sync(self.git, self.board, tasks)
+        for key in ("001:T001", "002:T002"):
+            self.assertIn(key, str(caught.exception))
+        self.git.pages.assert_not_called()
+        self.assertFalse(self.git.writes)
+        self.assertFalse(self.board.mock_calls)
+
     def test_task_update_keeps_user_notes_and_title(self):
         sync(self.git, self.board, self.tasks)
         issue = self.git.data[0]
