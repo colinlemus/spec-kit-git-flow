@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import re
@@ -13,7 +14,11 @@ from spec_kit_github_flow.client import Client
 from spec_kit_github_flow.flow import branch, catalog, validate
 from spec_kit_github_flow.setup_board import setup_board
 
-ACTION = "141f9bca43ecc59e6b762049ac722ca3dc582195"
+ACTION = "e1911b8231e0ddbf6035e80855747056cad9da70"
+RELEASED_WORKFLOWS = {
+    "0.1.0": "55e3a75ce0c0d26ab431b3e24caaa3f2e179884f78a6f0e71620174df516b8fe",
+    "0.2.0": "e7188ad9900d3ec99b7e77ce660d3350c590774332c1a07eef6adec3ff27c989",
+}
 WORKFLOW = ".github/workflows/speckit.yml"
 VARIABLE = "SPECKIT_PROJECT_NUMBER"
 GUIDANCE = """## Spec Kit GitHub Flow
@@ -35,15 +40,10 @@ def workflow():
     return template.replace("REPLACE_WITH_REVIEWED_COMMIT_SHA", ACTION)
 
 
-def original_workflow():
-    return (
-        workflow()
-        .replace("name: Spec Kit GitHub Flow", "name: Spec Kit tasks")
-        .replace(
-            f"colinlemus/spec-kit-github-flow@{ACTION}",
-            "colinlemus/speckit-github@59be63b7727fbdc1dcf16414bc8b7bcf32f4b749",
-        )
-    )
+def workflow_bytes(content: bytes) -> bytes:
+    if content.count(b"\r\n") == content.count(b"\n"):
+        return content.replace(b"\r\n", b"\n")
+    return content
 
 
 def setup(root):
@@ -52,24 +52,27 @@ def setup(root):
         target = root / filename
         if target.resolve() != target or target.is_symlink():
             raise ValueError(f"Refusing linked setup path: {filename}")
-        old = target.read_text(encoding="utf-8") if target.exists() else ""
+        content = target.read_bytes() if target.exists() else b""
         if filename == WORKFLOW:
-            if not target.exists() or old == original_workflow():
+            old = workflow_bytes(content)
+            digest = hashlib.sha256(old).hexdigest()
+            if not target.exists() or digest in RELEASED_WORKFLOWS.values():
                 changes[target] = workflow()
-            elif old != workflow():
+            elif old != workflow().encode():
                 raise ValueError(
                     f"Review existing {filename}; it differs from the pinned workflow"
                 )
-        elif "## Spec Kit GitHub Flow" not in old:
+        elif "## Spec Kit GitHub Flow" not in content.decode("utf-8"):
             changes[target] = (
-                "\n" if old.endswith("\n") else "\n\n" if old else ""
+                "\n" if content.endswith(b"\n") else "\n\n" if content else ""
             ) + GUIDANCE
     for target, text in changes.items():
         target.parent.mkdir(parents=True, exist_ok=True)
         mode = "x"
         if target.exists():
             mode = "w" if target == root / WORKFLOW else "a"
-        with target.open(mode, encoding="utf-8") as f:
+        newline = "\n" if target == root / WORKFLOW else None
+        with target.open(mode, encoding="utf-8", newline=newline) as f:
             f.write(text)
         print("Updated", target.relative_to(root))
     print("Review the workflow and guidance before merging.")
@@ -148,10 +151,10 @@ def configure(client):
 
 def dispatch(root, client):
     installed = workflow().encode()
-    if (root / WORKFLOW).read_bytes() != installed:
+    if workflow_bytes((root / WORKFLOW).read_bytes()) != installed:
         raise ValueError("Review local workflow before requesting sync")
     remote = client.rest("GET", f"/contents/{WORKFLOW}?ref=main")
-    if base64.b64decode(remote.get("content", "")) != installed:
+    if workflow_bytes(base64.b64decode(remote.get("content", ""))) != installed:
         raise ValueError("Publish the reviewed workflow to main before syncing")
     client.rest("POST", "/actions/workflows/speckit.yml/dispatches", {"ref": "main"})
     print(

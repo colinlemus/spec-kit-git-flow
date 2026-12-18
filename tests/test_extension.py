@@ -90,24 +90,65 @@ class ExtensionTests(unittest.TestCase):
         )
         self.assertNotIn("REPLACE_WITH", self.workflow.read_text())
 
-    def test_rebranding_upgrades_only_the_original_workflow(self):
-        old = (
-            flow.workflow()
-            .replace("name: Spec Kit GitHub Flow", "name: Spec Kit tasks")
-            .replace(
-                "colinlemus/spec-kit-github-flow@" + flow.ACTION,
-                "colinlemus/speckit-github@59be63b7727fbdc1dcf16414bc8b7bcf32f4b749",
-            )
+    def test_setup_upgrades_only_exact_released_workflows(self):
+        previous = (Path(__file__).parent / "fixtures/v0.2.0.yml").read_text()
+        original = previous.replace(
+            "name: Spec Kit GitHub Flow", "name: Spec Kit tasks"
+        ).replace(
+            "colinlemus/spec-kit-github-flow@141f9bca43ecc59e6b762049ac722ca3dc582195",
+            "colinlemus/speckit-github@59be63b7727fbdc1dcf16414bc8b7bcf32f4b749",
         )
         self.workflow.parent.mkdir(parents=True)
-        self.workflow.write_text(old + "custom: keep\n")
+        for old in (original, previous):
+            for altered in (old + "custom: keep\n", old.replace("@", "@unknown")):
+                self.workflow.write_text(altered)
+                with self.assertRaises(ValueError):
+                    flow.setup(self.root)
+                self.assertEqual(self.workflow.read_text(), altered)
+            self.workflow.write_text(old)
+            flow.setup(self.root)
+            self.assertNotEqual(self.workflow.read_text(), old)
+            self.assertEqual(self.workflow.read_text(), flow.workflow())
+            flow.setup(self.root)
+            self.assertEqual(self.workflow.read_text(), flow.workflow())
+
+    def test_crlf_upgrade_and_dispatch_preserve_customizations(self):
+        self.workflow.parent.mkdir(parents=True)
+        old = (Path(__file__).parent / "fixtures/v0.2.0.yml").read_text()
+        mixed = old.replace("\n", "\r\n", 1).encode()
+        self.workflow.write_bytes(mixed)
         with self.assertRaises(ValueError):
             flow.setup(self.root)
-        self.assertEqual(self.workflow.read_text(), old + "custom: keep\n")
-        self.workflow.write_text(old)
+        self.assertEqual(self.workflow.read_bytes(), mixed)
+
+        self.workflow.write_bytes(old.replace("\n", "\r\n").encode())
         flow.setup(self.root)
+        expected = flow.workflow().encode()
+        self.assertEqual(self.workflow.read_bytes(), expected)
+        checkout = expected.replace(b"\n", b"\r\n")
+        self.workflow.write_bytes(checkout)
         flow.setup(self.root)
-        self.assertEqual(self.workflow.read_text(), flow.workflow())
+        self.assertEqual(self.workflow.read_bytes(), checkout)
+        client = Mock(repo="demo/sample")
+        client.rest.return_value = {"content": base64.b64encode(expected).decode()}
+        flow.dispatch(self.root, client)
+        client.rest.assert_called_with(
+            "POST", "/actions/workflows/speckit.yml/dispatches", {"ref": "main"}
+        )
+
+    def test_public_pr_handler_is_scoped_and_matches_this_installation(self):
+        text = flow.workflow()
+        self.assertNotIn("pull_request_target", text)
+        self.assertIn("  pull_request:\n", text)
+        self.assertIn("synchronize", text)
+        sync, reference = text.split("\n  reference:\n")
+        self.assertIn("pull-requests: read", sync)
+        self.assertIn("head.repo.full_name == github.repository", reference)
+        self.assertIn("startsWith(github.head_ref, 'task/')", reference)
+        self.assertIn("pull-requests: write", reference)
+        self.assertNotIn("contents: write", reference)
+        self.assertNotIn("checkout", reference)
+        self.assertEqual((Path(flow.__file__).parent / flow.WORKFLOW).read_text(), text)
 
     def test_never_overwrite_another_workflow(self):
         self.workflow.parent.mkdir(parents=True)
