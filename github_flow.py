@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import re
@@ -13,7 +14,11 @@ from spec_kit_github_flow.client import Client
 from spec_kit_github_flow.flow import branch, catalog, validate
 from spec_kit_github_flow.setup_board import setup_board
 
-ACTION = "141f9bca43ecc59e6b762049ac722ca3dc582195"
+ACTION = "e1911b8231e0ddbf6035e80855747056cad9da70"
+RELEASED_WORKFLOWS = {
+    "0.1.0": "55e3a75ce0c0d26ab431b3e24caaa3f2e179884f78a6f0e71620174df516b8fe",
+    "0.2.0": "e7188ad9900d3ec99b7e77ce660d3350c590774332c1a07eef6adec3ff27c989",
+}
 WORKFLOW = ".github/workflows/speckit.yml"
 VARIABLE = "SPECKIT_PROJECT_NUMBER"
 GUIDANCE = """## Spec Kit GitHub Flow
@@ -35,26 +40,16 @@ def workflow():
     return template.replace("REPLACE_WITH_REVIEWED_COMMIT_SHA", ACTION)
 
 
-def original_workflow():
-    return (
-        workflow()
-        .replace("name: Spec Kit GitHub Flow", "name: Spec Kit tasks")
-        .replace(
-            f"colinlemus/spec-kit-github-flow@{ACTION}",
-            "colinlemus/speckit-github@59be63b7727fbdc1dcf16414bc8b7bcf32f4b749",
-        )
-    )
-
-
 def setup(root):
     changes = {}
     for filename in (WORKFLOW, "AGENTS.md", ".specify/memory/constitution.md"):
         target = root / filename
         if target.resolve() != target or target.is_symlink():
             raise ValueError(f"Refusing linked setup path: {filename}")
-        old = target.read_text(encoding="utf-8") if target.exists() else ""
+        old = target.read_bytes().decode("utf-8") if target.exists() else ""
         if filename == WORKFLOW:
-            if not target.exists() or old == original_workflow():
+            digest = hashlib.sha256(old.encode("utf-8")).hexdigest()
+            if not target.exists() or digest in RELEASED_WORKFLOWS.values():
                 changes[target] = workflow()
             elif old != workflow():
                 raise ValueError(
