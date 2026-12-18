@@ -151,8 +151,11 @@ class ExtensionTests(unittest.TestCase):
         efficient_sync = flow.workflow().replace(
             flow.ACTION, "cf38509f1b664aeb2a902b0c786cebc7fc626af0"
         )
+        lean_github_reads = flow.workflow().replace(
+            flow.ACTION, "d79e7cc6b293695acdfd12507d07487c0469558c"
+        )
         self.workflow.parent.mkdir(parents=True)
-        for old in (original, previous, v030, efficient_sync):
+        for old in (original, previous, v030, efficient_sync, lean_github_reads):
             for altered in (old + "custom: keep\n", old.replace("@", "@unknown")):
                 self.workflow.write_text(altered)
                 with self.assertRaises(ValueError):
