@@ -154,8 +154,18 @@ class ExtensionTests(unittest.TestCase):
         lean_github_reads = flow.workflow().replace(
             flow.ACTION, "d79e7cc6b293695acdfd12507d07487c0469558c"
         )
+        bounded_markdown = flow.workflow().replace(
+            flow.ACTION, "8f7a1be30cd93c8697311943cff145a361c9a7b8"
+        )
         self.workflow.parent.mkdir(parents=True)
-        for old in (original, previous, v030, efficient_sync, lean_github_reads):
+        for old in (
+            original,
+            previous,
+            v030,
+            efficient_sync,
+            lean_github_reads,
+            bounded_markdown,
+        ):
             for altered in (old + "custom: keep\n", old.replace("@", "@unknown")):
                 self.workflow.write_text(altered)
                 with self.assertRaises(ValueError):
