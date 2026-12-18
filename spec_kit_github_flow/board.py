@@ -97,48 +97,58 @@ def _page(connection, seen):
 
 
 class Board:
+    """Lifecycle mode loads one page and looks up missing issues on demand."""
+
     def __init__(self, client, number: int, *, lifecycle: bool = False):
         if type(number) is not int or number <= 0:
             raise ValueError("Project number must be a positive integer")
         self.client = client
+        self._number = number
         self.items = {}
-        seen = set()
-        after = None
-        while True:
-            data = client.graphql(
-                _PROJECT, login=client.owner, number=number, after=after
+        self._after = self._load_page(None, set())
+        if not lifecycle:
+            self.load_remaining()
+
+    def load_remaining(self) -> None:
+        """Finish the project scan before bulk sync starts writing."""
+        seen = {self._after}
+        while self._after is not None:
+            self._after = self._load_page(self._after, seen)
+
+    def _load_page(self, after, seen):
+        data = self.client.graphql(
+            _PROJECT, login=self.client.owner, number=self._number, after=after
+        )
+        project = (data.get("user") or {}).get("projectV2")
+        if (
+            not project
+            or project.get("public") is not False
+            or project.get("closed") is not False
+        ):
+            raise RuntimeError(
+                f"Expected an accessible, private, open project #{self._number}"
             )
-            project = (data.get("user") or {}).get("projectV2")
-            if (
-                not project
-                or project.get("public") is not False
-                or project.get("closed") is not False
-            ):
-                raise RuntimeError(
-                    f"Expected an accessible, private, open project #{number}"
-                )
-            if after is None:
-                self.project = _node_id(project)
-                field = project.get("field") or {}
-                self.options = {
-                    o["name"]: o["id"]
-                    for o in field.get("options", [])
-                    if o["name"] in STATUSES
-                }
-                missing = [name for name in STATUSES if not self.options.get(name)]
-                if missing:
-                    raise RuntimeError(
-                        f"Missing project Status options: {', '.join(missing)}"
-                    )
-                self.field = _node_id(field)
-            nodes, after = _page(project.get("items"), seen)
-            for item in nodes:
-                issue = ((item or {}).get("content") or {}).get("id")
-                if issue:
-                    self.items[issue] = _item_status(item)
-            if lifecycle or after is None:
-                break
-        self._partial = after is not None
+        project_id = _node_id(project)
+        field = project.get("field") or {}
+        options = {
+            o["name"]: _node_id(o)
+            for o in field.get("options", [])
+            if o["name"] in STATUSES
+        }
+        missing = [name for name in STATUSES if name not in options]
+        if missing:
+            raise RuntimeError(f"Missing project Status options: {', '.join(missing)}")
+        identity = project_id, _node_id(field), options
+        if after is None:
+            self.project, self.field, self.options = identity
+        elif (self.project, self.field, self.options) != identity:
+            raise RuntimeError("Project or Status field changed during pagination")
+        nodes, cursor = _page(project.get("items"), seen)
+        for item in nodes:
+            content = (item or {}).get("content") or {}
+            if "id" in content:
+                self.items[_node_id(content)] = _item_status(item)
+        return cursor
 
     def _load_membership(self, issue):
         after = None
@@ -168,7 +178,7 @@ class Board:
             raise ValueError("Issue node ID required")
         if status not in STATUSES:
             raise ValueError(f"Unknown project status: {status}")
-        if self._partial and issue not in self.items:
+        if self._after is not None and issue not in self.items:
             self._load_membership(issue)
         if issue not in self.items:
             data = self.client.graphql(_ADD, project=self.project, content=issue)

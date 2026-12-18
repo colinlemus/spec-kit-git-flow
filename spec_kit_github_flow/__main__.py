@@ -16,6 +16,8 @@ def main():
     bulk = event == "workflow_dispatch" or (
         event == "push" and payload["ref"] == "refs/heads/main"
     )
+    if bulk and os.environ["GITHUB_REF"] != "refs/heads/main":
+        raise ValueError("Sync must run on main")
     client = Client(repo, os.environ["GH_TOKEN"])
     token = os.environ.get("PROJECT_TOKEN")
     board = None
@@ -23,15 +25,13 @@ def main():
         number = os.environ.get("PROJECT_NUMBER", "")
         if not number.isdecimal() or int(number) < 1:
             raise ValueError("Expected a positive SPECKIT_PROJECT_NUMBER")
-        board = Board(Client(repo, token), int(number), lifecycle=not bulk)
+        board = Board(Client(repo, token), int(number), lifecycle=True)
     else:
         print(
             "::warning::Skipping board updates. Configure SPECKIT_PROJECT_TOKEN "
             "and SPECKIT_PROJECT_NUMBER for GitHub Projects."
         )
     if bulk:
-        if os.environ["GITHUB_REF"] != "refs/heads/main":
-            raise ValueError("Sync must run on main")
         sync(client, board, catalog(Path(os.environ["GITHUB_WORKSPACE"]) / "specs"))
     else:
         react(client, board, event, payload)
