@@ -1,5 +1,7 @@
 # Avoid unused board pages on inactive syncs
 
+**Verified on main**: #46 and #47. Both task issues reached Done.
+
 As a maintainer I want a completed project to stay cheap to reconcile while
 still reporting broken board configuration and duplicate issue identities.
 
