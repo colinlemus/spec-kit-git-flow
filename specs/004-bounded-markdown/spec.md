@@ -1,5 +1,7 @@
 # Bounded Markdown processing
 
+**Verified on main**: #35, #36 and #37. All three task issues reached Done.
+
 As a maintainer I want to preview and sync a long checklist even if pasted
 text contains broken links or repeated blocker ranges. The same input should
 produce the same task titles, dependency order and managed issue text.
