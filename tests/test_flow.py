@@ -1,7 +1,7 @@
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from spec_kit_github_flow.flow import catalog, react, sync
 from spec_kit_github_flow.tasks import parse
@@ -15,6 +15,8 @@ class Fake:
     def __init__(self):
         self.data = []
         self.branches = {"main": "abc"}
+        self.branch_reads = []
+        self.main_sha = "def"
         self.blocks = []
         self.comments = []
         self.pulls = []
@@ -37,7 +39,11 @@ class Fake:
         if path.startswith("/issues?"):
             return list(self.data)
         if path.startswith("/branches?"):
-            return [{"name": name} for name in self.branches]
+            self.branch_reads.append(path)
+            return [
+                {"name": name, "commit": {"sha": sha}}
+                for name, sha in self.branches.items()
+            ]
         if "blocked_by" in path:
             return [{"id": i} for i in self.blocks]
         if "comments" in path:
@@ -49,7 +55,8 @@ class Fake:
     def rest(self, method, path, data=None):
         if method == "GET":
             if path == "/branches/main":
-                return {"commit": {"sha": "abc"}}
+                self.branch_reads.append(path)
+                return {"commit": {"sha": self.main_sha}}
             raise AssertionError(path)
         self.writes.append((method, path))
         if path == "/issues":
@@ -106,6 +113,57 @@ class Flow(unittest.TestCase):
         sync(self.git, self.board, self.tasks)
         self.assertFalse(self.git.writes)
         self.assertEqual(self.git.branches["task/001-T001"], "work")
+
+    def test_inactive_catalog_skips_branches_and_rendering(self):
+        issue = self.git.add_issue("demo", body="<!-- tools-spec-task:001:T001 -->")
+        issue["state"] = "closed"
+        tasks = parse("001-search", "- [ ] T001 Closed\n- [x] T002 Done")
+        with patch("spec_kit_github_flow.flow.render") as render:
+            sync(self.git, self.board, tasks)
+        render.assert_not_called()
+        self.assertFalse(self.git.branch_reads)
+        self.assertFalse(self.git.writes)
+        self.assertFalse(self.board.mock_calls)
+
+    def test_checked_catalog_still_rejects_duplicate_issues(self):
+        for login in ("demo", "github-actions[bot]"):
+            self.git.add_issue(login, body="<!-- tools-spec-task:001:T003 -->")
+        with self.assertRaisesRegex(ValueError, "Duplicate issues"):
+            sync(self.git, self.board, parse("001-search", "- [x] T003 Done"))
+        self.assertFalse(self.git.branch_reads)
+        self.assertFalse(self.git.writes)
+
+    def test_all_refs_present_still_repairs_missing_blockers(self):
+        sync(self.git, self.board, self.tasks)
+        self.assertEqual(self.git.branch_reads, ["/branches?per_page=100"])
+        self.git.branch_reads.clear()
+        self.git.writes.clear()
+        self.git.blocks.clear()
+        del self.git.branches["main"]
+        sync(self.git, self.board, self.tasks)
+        self.assertEqual(self.git.branch_reads, ["/branches?per_page=100"])
+        self.assertEqual(
+            self.git.writes, [("POST", "/issues/2/dependencies/blocked_by")]
+        )
+        self.assertEqual(self.git.blocks, [101])
+
+    def test_missing_main_sha_fetched_once_for_all_missing_refs(self):
+        self.git.branches = {"main": None, "task/001-T001": "work"}
+        sync(self.git, self.board, self.tasks)
+        self.assertEqual(
+            self.git.branch_reads, ["/branches?per_page=100", "/branches/main"]
+        )
+        self.assertEqual(self.git.branches["task/001-T001"], "work")
+        self.assertEqual(self.git.branches["task/001-T002"], "def")
+        self.assertEqual(self.git.branches["task/002-T001"], "def")
+
+    def test_unavailable_main_fails_before_any_mutation(self):
+        self.git.branches = {"task/001-T001": "work"}
+        self.git.main_sha = ""
+        with self.assertRaisesRegex(RuntimeError, "main"):
+            sync(self.git, self.board, self.tasks)
+        self.assertFalse(self.git.writes)
+        self.assertFalse(self.board.mock_calls)
 
     def test_duplicate_and_missing_dependency_fail_before_writes(self):
         for tasks in (self.tasks * 2, self.tasks[1:]):

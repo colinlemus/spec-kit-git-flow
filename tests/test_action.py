@@ -112,16 +112,31 @@ class ActionTests(unittest.TestCase):
 
     @patch("spec_kit_github_flow.__main__.react")
     @patch("spec_kit_github_flow.__main__.Board")
-    def test_events_do_not_read_checkout(self, board, react):
-        with patch.dict(
-            os.environ,
-            {
-                "GITHUB_EVENT_NAME": "pull_request_target",
-                "PROJECT_TOKEN": "board-token",
-            },
+    def test_only_lifecycle_events_use_targeted_board_reads_and_skip_checkout(
+        self, board, react
+    ):
+        os.environ["PROJECT_TOKEN"] = "board-token"
+        for event, ref, lifecycle in (
+            ("workflow_dispatch", "refs/heads/main", False),
+            ("push", "refs/heads/main", False),
+            ("push", "refs/heads/task/001-T001", True),
+            ("issues", None, True),
+            ("pull_request", None, True),
+            ("pull_request_target", None, True),
         ):
-            main()
-        self.catalog.assert_not_called()
-        board.assert_called_once()
-        react.assert_called_once()
-        self.assertIsNot(board.call_args.args[0], react.call_args.args[0])
+            with self.subTest(event=event, ref=ref):
+                for mock in (board, react, self.catalog, self.sync):
+                    mock.reset_mock()
+                os.environ["GITHUB_EVENT_NAME"] = event
+                self.event.return_value = json.dumps(
+                    {"repository": {"full_name": "demo/tools"}, "ref": ref}
+                )
+                main()
+                board.assert_called_once_with(ANY, 7, lifecycle=lifecycle)
+                if lifecycle:
+                    self.catalog.assert_not_called()
+                    react.assert_called_once()
+                    self.assertIsNot(board.call_args.args[0], react.call_args.args[0])
+                else:
+                    self.sync.assert_called_once()
+                    react.assert_not_called()
