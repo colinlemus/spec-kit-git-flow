@@ -79,30 +79,39 @@ class Client:
             if delay > 0:
                 time.sleep(delay)
             self._next_write = time.monotonic() + 1
-        try:
-            result = subprocess.run(
-                args,
-                check=False,
-                env=env,
-                input=json.dumps(data) if data is not None else None,
-                capture_output=True,
-                encoding="utf-8",
-                timeout=180,
-            )
-        except subprocess.TimeoutExpired:
-            raise RuntimeError(
-                "GitHub API timed out; verify remote state before retrying"
-            ) from None
-        except OSError:
-            raise RuntimeError(
-                "Cannot execute gh; check GitHub CLI installation"
-            ) from None
-        if result.returncode:
-            status = re.search(r"\bHTTP [0-9]{3}\b", result.stderr)
-            reason = status[0] if status else f"gh exit {result.returncode}"
-            raise RuntimeError(
-                f"GitHub API {method} failed ({reason}); check authentication and permissions"
-            )
+        payload = json.dumps(data) if data is not None else None
+        for delay in (1, 2, None):
+            try:
+                result = subprocess.run(
+                    args,
+                    check=False,
+                    env=env,
+                    input=payload,
+                    capture_output=True,
+                    encoding="utf-8",
+                    timeout=180,
+                )
+            except subprocess.TimeoutExpired:
+                failure = "GitHub API timed out"
+            except OSError:
+                raise RuntimeError(
+                    "Cannot execute gh; check GitHub CLI installation"
+                ) from None
+            else:
+                if not result.returncode:
+                    break
+                status = re.search(r"\bHTTP [0-9]{3}\b", result.stderr)
+                reason = status[0] if status else f"gh exit {result.returncode}"
+                failure = f"GitHub API {method} failed ({reason})"
+                if reason not in {"HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504"}:
+                    raise RuntimeError(
+                        f"{failure}; check authentication and permissions"
+                    )
+            if write:
+                raise RuntimeError(f"{failure}; verify remote state before retrying")
+            if delay is None:
+                raise RuntimeError(f"{failure} after 3 attempts")
+            time.sleep(delay)
         if not result.stdout and (
             method == "DELETE"
             or (method == "POST" and endpoint.endswith("/dispatches"))
