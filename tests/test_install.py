@@ -89,10 +89,9 @@ class InstallTests(unittest.TestCase):
         self.assertIn("# Existing guidance", agents.read_text())
         self.assertNotEqual(agents.read_text(), "# Existing guidance\n")
         self.assertNotEqual(constitution.read_text(), original)
-        self.assertIn("workflow_dispatch:", workflow.read_text())
-        self.assertIn("name: Spec Kit GitHub Flow", workflow.read_text())
-        self.assertIn("colinlemus/spec-kit-github-flow@", workflow.read_text())
-        files = (agents, constitution, workflow)
+        self.assertFalse(workflow.exists())
+        self.assertFalse((project / ".github").exists())
+        files = (agents, constitution)
         snapshot = [path.read_bytes() for path in files]
         run("python3", "-B", ENTRY, "setup")
         self.assertEqual([path.read_bytes() for path in files], snapshot)

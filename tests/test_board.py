@@ -1,12 +1,12 @@
-import json
 import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from spec_kit_github_flow.__main__ import main
+from github_flow import run_sync
 from spec_kit_github_flow.board import Board
+from spec_kit_github_flow.client import Client
 
 
 def item(issue, option=None):
@@ -296,20 +296,9 @@ class BoardSyncTests(unittest.TestCase):
         (folder / "spec.md").write_text("# Demo")
         self.tasks = folder / "tasks.md"
         self.tasks.write_text("- [ ] T001 First")
-        event = root / "event"
-        payload = {"repository": {"full_name": "demo/tools"}, "ref": "refs/heads/main"}
-        event.write_text(json.dumps(payload))
-        env = {
-            "GITHUB_REPOSITORY": "demo/tools",
-            "GITHUB_EVENT_NAME": "workflow_dispatch",
-            "GITHUB_REF": payload["ref"],
-            "GITHUB_EVENT_PATH": str(event),
-            "GITHUB_WORKSPACE": str(root),
-            "GH_TOKEN": "repository",
-            "PROJECT_TOKEN": "board",
-            "PROJECT_NUMBER": "5",
-        }
-        self.enterContext(patch.dict(os.environ, env, clear=True))
+        self.specs = root / "specs"
+        self.enterContext(patch.dict(os.environ, {}, clear=True))
+        self.enterContext(patch("builtins.print"))
         self.issue = {
             "number": 1,
             "node_id": "9999",
@@ -330,9 +319,11 @@ class BoardSyncTests(unittest.TestCase):
             )
         )
 
+    def main(self):
+        run_sync(Client("demo/tools"), self.specs, 5)
+
     def api(self, client, method, endpoint, data=None, *, write=False, **kwargs):
-        expected = "board" if endpoint == "graphql" else "repository"
-        self.assertEqual(client._token, expected)
+        self.assertIsNone(client._token)
         if write:
             self.writes.append((method, endpoint, len(self.pages)))
             return
@@ -365,17 +356,13 @@ class BoardSyncTests(unittest.TestCase):
         return [[{"name": "main", "commit": {"sha": "abc"}}]]
 
     def test_inactive_sync_reads_only_first_page_and_history(self):
-        for event, checked, state in (
-            ("push", "x", "open"),
-            ("workflow_dispatch", " ", "closed"),
-        ):
-            with self.subTest(event=event):
+        for checked, state in (("x", "open"), (" ", "closed")):
+            with self.subTest(checked=checked, state=state):
                 self.pages.clear()
                 self.reads.clear()
-                os.environ["GITHUB_EVENT_NAME"] = event
                 self.tasks.write_text(f"- [{checked}] T001 First")
                 self.issue["state"] = state
-                main()
+                self.main()
                 self.assertEqual(self.pages, [None])
                 self.assertEqual(self.reads, ["repos/demo/tools/issues"])
                 self.assertFalse(self.writes)
@@ -384,12 +371,12 @@ class BoardSyncTests(unittest.TestCase):
         self.tasks.write_text("- [x] T001 First")
         self.history.append([dict(self.issue, number=2, state="closed")])
         with self.assertRaisesRegex(ValueError, "Duplicate issues"):
-            main()
+            self.main()
         self.assertEqual(self.pages, [None])
         self.assertFalse(self.writes)
 
     def test_active_sync_preserves_last_card_and_finishes_reads_before_writes(self):
-        main()
+        self.main()
         self.assertEqual(len(self.pages), 100)
         self.assertEqual(
             self.writes,
@@ -406,7 +393,7 @@ class BoardSyncTests(unittest.TestCase):
                 self.pages.clear()
                 self.invalid_pages[None] = invalid
                 with self.assertRaises(RuntimeError):
-                    main()
+                    self.main()
                 self.assertEqual(self.pages, [None])
                 self.assertFalse(self.writes)
 
@@ -430,6 +417,6 @@ class BoardSyncTests(unittest.TestCase):
                 self.writes.clear()
                 self.invalid_pages["200"] = invalid
                 with self.assertRaises(RuntimeError):
-                    main()
+                    self.main()
                 self.assertEqual(self.pages, [None, "100", "200"])
                 self.assertFalse(self.writes)
