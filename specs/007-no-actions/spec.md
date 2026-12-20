@@ -1,5 +1,7 @@
 # Run without GitHub Actions
 
+**Verified on main**: #56, #57, #58, #59, #60 and #61. All six task issues reached Done.
+
 As the owner I want Spec Kit GitHub Flow to cost nothing to run in any
 repository, public or private. All tests and GitHub writes run from the CLI on
 a maintainer's machine. GitHub only stores issues, branches, pull requests,
