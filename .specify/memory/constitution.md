@@ -8,13 +8,15 @@
 2. **Keep writes safe to repeat.** Validate the entire catalog before writing.
    Reruns must preserve human notes, existing work branches, closed issues and
    board progress. Never blindly retry a mutation with an unknown outcome.
-3. **Keep privileges narrow.** Pin Actions to reviewed commit hashes. Treat
-   task text and issue content as untrusted data. Never run PR code in a
-   privileged job or print credentials. Separate repository and board access.
+3. **Keep privileges narrow.** Pin external code to reviewed commit hashes or
+   artifact digests. Treat task text and issue content as untrusted data.
+   Review code before running it locally and run tests without credentials in
+   their environment. Write to GitHub only with the operator's own login;
+   never store or print credentials.
 4. **Prove each change.** Start with a failing regression test. Check both
    success and failure paths offline, including what must not be written.
-   Require a passing suite and review before merging. Verify the merged
-   behavior before marking the task complete.
+   Require a passing local CI status and review before merging. Verify the
+   merged behavior before marking the task complete.
 
 ## Governance
 
@@ -23,7 +25,7 @@ versions for incompatible rules, minor for new principles, patch for corrections
 Check the plan and each PR against these principles. Record any exception and
 its owner approval in the PR.
 
-**Version**: 1.0.0 | **Ratified**: 2026-12-18 | **Last Amended**: 2026-12-18
+**Version**: 2.0.0 | **Ratified**: 2026-12-18 | **Last Amended**: 2026-12-20
 
 ## Spec Kit GitHub Flow
 
