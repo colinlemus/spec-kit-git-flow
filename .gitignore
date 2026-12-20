@@ -8,3 +8,4 @@ __pycache__/
 !/.specify/memory/
 /.specify/memory/*
 !/.specify/memory/constitution.md
+!/.specify/github-flow.json
