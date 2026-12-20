@@ -167,6 +167,13 @@ class Board:
             if after is None:
                 return
 
+    def status(self, issue_node_id: str) -> str | None:
+        """Return a loaded card's status name, "" without one, or None if unloaded."""
+        if issue_node_id not in self.items:
+            return None
+        _, option = self.items[issue_node_id]
+        return next((n for n, o in self.options.items() if o == option), "")
+
     def ensure_item(self, issue_node_id: str, default_status: str) -> None:
         self._apply(issue_node_id, default_status, preserve=True)
 

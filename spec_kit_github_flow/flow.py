@@ -3,6 +3,7 @@ from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from urllib.parse import quote, urljoin
 
+from .board import STATUSES
 from .tasks import parse
 
 KEY = r"([0-9]{3,}):([A-Z][0-9]{2,})"
@@ -11,6 +12,7 @@ BRANCH = re.compile(r"task/" + KEY.replace(":", "-"))
 BODY_LINK = re.compile(r"\]\(([^\s)]+)(\))?")
 START, END = "<!-- speckit:start -->", "<!-- speckit:end -->"
 LABEL = "speckit"
+RANK = {status: rank for rank, status in enumerate(STATUSES)}
 PR_EVENTS = {"pull_request", "pull_request_target"}
 
 
@@ -209,6 +211,87 @@ def sync(client, board, tasks):
             if blocker not in linked:
                 client.rest("POST", path, {"issue_id": blocker})
     print(f"{len(active)} open tasks synced")
+    reconcile(client, board, tasks, known)
+
+
+def _task_pulls(client, ref):
+    path = f"/pulls?state=all&base=main&head={client.owner}:{quote(ref, safe='')}"
+    return [
+        pr
+        for pr in client.pages(path + "&per_page=100")
+        if (pr.get("head") or {}).get("ref") == ref
+        and ((pr["head"].get("repo") or {}).get("full_name")) == client.repo
+        and (pr.get("base") or {}).get("ref") == "main"
+    ]
+
+
+def _reference(client, issue, key, pr):
+    path = f"/issues/{pr['number']}/comments"
+    note = f"Refs #{issue['number']} · Spec Kit task {key}"
+    if not any(c.get("body") == note for c in client.pages(path + "?per_page=100")):
+        client.rest("POST", path, {"body": note})
+
+
+def _reopened_after(client, number, moment):
+    return any(
+        event.get("event") == "reopened" and (event.get("created_at") or "") > moment
+        for event in client.pages(f"/issues/{number}/events?per_page=100")
+    )
+
+
+def _ahead(client, ref):
+    data = client.rest("GET", f"/compare/main...{quote(ref)}?per_page=1")
+    ahead = data.get("ahead_by") if isinstance(data, dict) else None
+    if type(ahead) is not int:
+        raise RuntimeError(f"GitHub did not compare {ref} with main")
+    return ahead > 0
+
+
+def _evidence(client, issue, ref, pulls, current):
+    """Return the status GitHub's state supports and whether it may move back."""
+    reopened = current == "Done"
+    merged = max((pr["merged_at"] for pr in pulls if pr.get("merged_at")), default=None)
+    if merged and _reopened_after(client, issue["number"], merged):
+        merged, reopened = None, True
+    if merged:
+        status = "Ready for Testing"
+    elif any(pr["state"] == "open" and not pr.get("draft") for pr in pulls):
+        status = "Code Review"
+    elif reopened or pulls or _ahead(client, ref):
+        status = "In Progress"
+    else:
+        status = "Backlog"
+    return status, reopened
+
+
+def reconcile(client, board, tasks, known):
+    """Set each task's card and PR reference from GitHub's current state."""
+    for task in tasks:
+        issue = known.get(task.key)
+        if issue is None:
+            continue
+        node = issue["node_id"]
+        if issue["state"] == "closed":
+            if board is not None and board.status(node) not in (None, "Done"):
+                board.set_status(node, "Done")
+                print(f"{task.key} → Done")
+            continue
+        if task.done:
+            continue
+        ref = branch(task.key)
+        pulls = _task_pulls(client, ref)
+        for pr in pulls:
+            if pr["state"] == "open":
+                _reference(client, issue, task.key, pr)
+        if board is None:
+            continue
+        current = board.status(node)
+        status, reopened = _evidence(client, issue, ref, pulls, current)
+        if status != current and (
+            not current or reopened or RANK[status] > RANK[current]
+        ):
+            board.set_status(node, status)
+            print(f"{task.key} → {status}")
 
 
 def react(client, board, event, data):

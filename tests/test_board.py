@@ -263,6 +263,19 @@ class BoardTests(unittest.TestCase):
         board.set_status("I", "Done")
         self.assertEqual(self.api.call_args_list[-2], self.api.call_args)
 
+    def test_status_reports_loaded_cards_without_reads(self):
+        client = Mock(owner="demo")
+        client.graphql.return_value = page(
+            item("I1", "3"), item("I2"), item("I3", "unknown"), cursor="next"
+        )
+        board = Board(client, 1, lifecycle=True)
+        client.graphql.reset_mock()
+        self.assertEqual(board.status("I1"), "Ready for Testing")
+        self.assertEqual(board.status("I2"), "")
+        self.assertEqual(board.status("I3"), "")
+        self.assertIsNone(board.status("I4"))
+        client.graphql.assert_not_called()
+
     def test_invalid_arguments_do_not_mutate(self):
         with self.assertRaises(ValueError):
             Board(self.client, 0)
@@ -344,6 +357,10 @@ class BoardSyncTests(unittest.TestCase):
         self.reads.append(endpoint.partition("?")[0])
         if self.reads[-1] == "repos/demo/tools/issues":
             return self.history
+        if self.reads[-1] == "repos/demo/tools/pulls":
+            return [[]]
+        if self.reads[-1].startswith("repos/demo/tools/compare/main..."):
+            return {"ahead_by": 0}
         self.assertEqual(self.reads[-1], "repos/demo/tools/branches")
         return [[{"name": "main", "commit": {"sha": "abc"}}]]
 
