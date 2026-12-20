@@ -18,7 +18,7 @@ from spec_kit_github_flow.flow import branch, catalog, validate
 from spec_kit_github_flow.flow import sync as flow_sync
 from spec_kit_github_flow.setup_board import setup_board
 
-ACTION = "4c02ac41b9fce8a6df91e7613d301346cbe06bd2"
+# Digests of every workflow earlier releases installed. Setup removes only these.
 RELEASED_WORKFLOWS = {
     "0.1.0": "55e3a75ce0c0d26ab431b3e24caaa3f2e179884f78a6f0e71620174df516b8fe",
     "0.2.0": "e7188ad9900d3ec99b7e77ce660d3350c590774332c1a07eef6adec3ff27c989",
@@ -26,6 +26,7 @@ RELEASED_WORKFLOWS = {
     "002-efficient-sync": "da121e4cd69fc5f41ff8971710c10b436cdb7bf5a2a8777e63d454c14593af2b",
     "003-lean-github-reads": "5e0e4ee980d6412b19274a97561926f3daf3e2c9c690200f24ac15407cb6d0ce",
     "004-bounded-markdown": "d3585fa2ba9d12950c49b30ddcbf010afea54bae24672492110ec707478d6359",
+    "006-inactive-board-reads": "7063382788e368d93d7fdb449a23a318e517f881d89c38987c4b78ca1341aa29",
 }
 WORKFLOW = ".github/workflows/speckit.yml"
 CONFIG = ".specify/github-flow.json"
@@ -34,19 +35,26 @@ GUIDANCE = """## Spec Kit GitHub Flow
 
 Publish the reviewed spec.md and tasks.md together by PR to main. Keep task IDs
 stable within a spec. Name explicit blockers as "depends on T001" or "depends on
+002:T001". The owner's sync command on reviewed main owns issue and branch
+creation; do not run a second task importer. Use one task branch per open issue
+(task/001-T001). Push work for In Progress. Reference the issue with Refs
+#number in a non-draft PR for Code Review. Merge means Ready for Testing. Close
+the issue for Done only after verification; reopen it if verification fails.
+Run sync after a spec PR merges and after pushing, opening, readying, merging or
+closing task work; it sets every status from GitHub's current state.
+"""
+RELEASED_GUIDANCE = (
+    """## Spec Kit GitHub Flow
+
+Publish the reviewed spec.md and tasks.md together by PR to main. Keep task IDs
+stable within a spec. Name explicit blockers as "depends on T001" or "depends on
 002:T001". The main workflow owns issue and branch creation; do not run a
 second task importer. Use one task branch per open issue (task/001-T001).
 Push work for In Progress. Reference the issue with Refs #number in a non-draft
 PR for Code Review. Merge means Ready for Testing. Close the issue for Done
 only after verification; reopen it if verification fails.
-"""
-
-
-def workflow():
-    template = Path(__file__).with_name("example.yml").read_text(encoding="utf-8")
-    if template.count("REPLACE_WITH_REVIEWED_COMMIT_SHA") != 1:
-        raise ValueError("Expected one action pin in the workflow template")
-    return template.replace("REPLACE_WITH_REVIEWED_COMMIT_SHA", ACTION)
+""",
+)
 
 
 def workflow_bytes(content: bytes) -> bytes:
@@ -55,36 +63,53 @@ def workflow_bytes(content: bytes) -> bytes:
     return content
 
 
+def _guidance(text, filename):
+    """Return the file text with current guidance, or None when unchanged."""
+    if GUIDANCE in text:
+        return None
+    for old in RELEASED_GUIDANCE:
+        if old in text:
+            return text.replace(old, GUIDANCE, 1)
+    if "## Spec Kit GitHub Flow" in text:
+        print(f"Review the customized Spec Kit GitHub Flow guidance in {filename}.")
+        return None
+    return text + ("\n" if text.endswith("\n") else "\n\n" if text else "") + GUIDANCE
+
+
 def setup(root):
+    remove = None
     changes = {}
     for filename in (WORKFLOW, "AGENTS.md", ".specify/memory/constitution.md"):
         target = root / filename
         if target.resolve() != target or target.is_symlink():
             raise ValueError(f"Refusing linked setup path: {filename}")
-        content = target.read_bytes() if target.exists() else b""
+        if not target.exists():
+            if filename != WORKFLOW:
+                changes[target] = GUIDANCE
+            continue
+        content = target.read_bytes()
         if filename == WORKFLOW:
-            old = workflow_bytes(content)
-            digest = hashlib.sha256(old).hexdigest()
-            if not target.exists() or digest in RELEASED_WORKFLOWS.values():
-                changes[target] = workflow()
-            elif old != workflow().encode():
+            digest = hashlib.sha256(workflow_bytes(content)).hexdigest()
+            if digest not in RELEASED_WORKFLOWS.values():
                 raise ValueError(
-                    f"Review existing {filename}; it differs from the pinned workflow"
+                    f"Review {filename}; it differs from every released Spec Kit "
+                    "GitHub Flow workflow. Remove its jobs by hand: sync now runs "
+                    "from the CLI."
                 )
-        elif "## Spec Kit GitHub Flow" not in content.decode("utf-8"):
-            changes[target] = (
-                "\n" if content.endswith(b"\n") else "\n\n" if content else ""
-            ) + GUIDANCE
+            remove = target
+        else:
+            text = _guidance(content.decode("utf-8"), filename)
+            if text is not None:
+                changes[target] = text
+    if remove is not None:
+        remove.unlink()
+        print("Removed", remove.relative_to(root), "(sync now runs from the CLI)")
     for target, text in changes.items():
         target.parent.mkdir(parents=True, exist_ok=True)
-        mode = "x"
-        if target.exists():
-            mode = "w" if target == root / WORKFLOW else "a"
-        newline = "\n" if target == root / WORKFLOW else None
-        with target.open(mode, encoding="utf-8", newline=newline) as f:
+        with target.open("w" if target.exists() else "x", encoding="utf-8") as f:
             f.write(text)
         print("Updated", target.relative_to(root))
-    print("Review the workflow and guidance before merging.")
+    print("Review the setup changes before merging.")
 
 
 def publish(root):
@@ -112,8 +137,8 @@ def publish(root):
     for task in active:
         blockers = ", ".join(task.dependencies) or "none"
         print(f"{task.key} → {branch(task.key)}; dependencies: {blockers}")
-    if not (root / WORKFLOW).is_file():
-        print("Run Spec Kit GitHub Flow setup before publishing.")
+    if not (root / CONFIG).is_file():
+        print(f"No {CONFIG}: sync will skip the board until setup --github runs.")
     print("Preview only. Merge spec.md and tasks.md by PR to main, then run sync.")
 
 

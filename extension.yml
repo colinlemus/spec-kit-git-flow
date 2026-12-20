@@ -2,8 +2,8 @@ schema_version: "1.0"
 extension:
   id: github-flow
   name: Spec Kit GitHub Flow
-  version: "0.3.0"
-  description: Publish Spec Kit tasks through GitHub Actions with an issue, branch, dependency links and a private Projects card for each open task.
+  version: "0.4.0"
+  description: Publish Spec Kit tasks from the CLI, without GitHub Actions, as an issue, branch, dependency links and a private Projects card for each open task.
   category: integration
   effect: read-write
   author: colinlemus
@@ -22,13 +22,13 @@ provides:
   commands:
     - name: speckit.github-flow.setup
       file: commands/setup.md
-      description: Install the pinned workflow and guidance and configure a private board.
+      description: Add guidance, retire the old workflow and configure a private board.
     - name: speckit.github-flow.publish
       file: commands/publish.md
       description: Validate the active checklist and prepare its publication PR.
     - name: speckit.github-flow.sync
       file: commands/sync.md
-      description: Reconcile published tasks through the main branch workflow.
+      description: Sync published tasks and board status from reviewed main.
 hooks:
   after_tasks:
     command: speckit.github-flow.publish

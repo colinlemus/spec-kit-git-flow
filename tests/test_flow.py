@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urljoin
 
 from spec_kit_github_flow import flow
 from spec_kit_github_flow.client import Client
-from spec_kit_github_flow.flow import catalog, react, sync
+from spec_kit_github_flow.flow import catalog, sync
 from spec_kit_github_flow.tasks import parse
 
 
@@ -275,88 +275,6 @@ class Flow(unittest.TestCase):
         self.assertNotIn("task/001-T001", self.git.branches)
         self.assertEqual(self.git.data[0]["state"], "closed")
 
-    def test_push_review_merge_and_acceptance(self):
-        sync(self.git, self.board, self.tasks)
-        push = {"ref": "refs/heads/task/001-T001", "created": False, "deleted": False}
-        react(self.git, self.board, "push", push)
-        self.board.set_status.assert_called_with("I1", "In Progress")
-        self.git.pulls = [{"draft": False}]
-        react(self.git, self.board, "push", push)
-        self.board.set_status.assert_called_with("I1", "Code Review")
-        for action, draft, merged, status in [
-            ("opened", True, False, "In Progress"),
-            ("ready_for_review", False, False, "Code Review"),
-            ("closed", False, False, "In Progress"),
-            ("reopened", False, False, "Code Review"),
-            ("closed", False, True, "Ready for Testing"),
-        ]:
-            self.pr.update(draft=draft, merged=merged)
-            react(
-                self.git,
-                self.board,
-                "pull_request_target",
-                {"action": action, "pull_request": self.pr},
-            )
-            self.board.set_status.assert_called_with("I1", status)
-        self.assertEqual(len(self.git.comments), 1)
-        self.assertIn("Refs #1", self.git.comments[0]["body"])
-        self.assertEqual(self.git.data[0]["state"], "open")
-        for action, status in [("closed", "Done"), ("reopened", "In Progress")]:
-            self.git.data[0]["state"] = "closed" if action == "closed" else "open"
-            react(
-                self.git,
-                self.board,
-                "issues",
-                {"action": action, "issue": self.git.data[0]},
-            )
-            self.board.set_status.assert_called_with("I1", status)
-
-    def test_repository_only_pr_references_are_idempotent(self):
-        sync(self.git, None, self.tasks)
-        event = {"action": "opened", "pull_request": self.pr}
-        for _ in range(2):
-            react(self.git, None, "pull_request", event)
-        self.assertEqual(
-            self.git.comments, [{"body": "Refs #1 · Spec Kit task 001:T001"}]
-        )
-        self.pr["head"]["repo"]["full_name"] = "fork/tools"
-        self.git.comments.clear()
-        react(self.git, None, "pull_request", event)
-        self.assertFalse(self.git.comments)
-
-    def test_repository_only_status_events_do_not_contact_github(self):
-        client = Mock()
-        for event, data in [
-            ("push", {"ref": "refs/heads/task/001-T001"}),
-            ("issues", {"action": "closed", "issue": {}}),
-            ("pull_request", {"action": "closed", "pull_request": self.pr}),
-        ]:
-            react(client, None, event, data)
-        self.assertFalse(client.mock_calls)
-
-    def test_ignore_forks_new_refs_and_unrelated_events(self):
-        self.pr["head"]["repo"]["full_name"] = "fork/tools"
-        react(
-            self.git,
-            self.board,
-            "pull_request",
-            {"action": "opened", "pull_request": self.pr},
-        )
-        react(
-            self.git,
-            self.board,
-            "push",
-            {"created": True, "ref": "refs/heads/task/001-T001"},
-        )
-        react(
-            self.git,
-            self.board,
-            "issues",
-            {"action": "closed", "issue": {"body": "ordinary"}},
-        )
-        self.assertFalse(self.git.writes)
-        self.board.set_status.assert_not_called()
-
     def test_unrelated_reports_cannot_claim_or_block_tasks(self):
         marker = "<!-- tools-spec-task:001:T001 -->"
         for body in (marker, marker * 2, None):
@@ -369,39 +287,11 @@ class Flow(unittest.TestCase):
         self.assertFalse(any(method == "PATCH" for method, _ in self.git.writes))
         self.assertEqual(self.git.blocks, [105])
         self.board.ensure_item.assert_any_call("I5", "Backlog")
-        react(
-            self.git,
-            self.board,
-            "pull_request",
-            {"action": "opened", "pull_request": self.pr},
-        )
+        self.git.pulls = [dict(self.pr, state="open", merged_at=None)]
+        with patch("builtins.print"):
+            sync(self.git, self.board, self.tasks)
         self.assertIn("Refs #5", self.git.comments[0]["body"])
         self.board.set_status.assert_called_once_with("I5", "Code Review")
-
-    def test_close_ignores_unrelated_reports_even_when_owner_closes_them(self):
-        marker = "<!-- tools-spec-task:001:T001 -->"
-        for login, body in [
-            ("outsider", marker),
-            ("outsider", marker * 2),
-            ("demo", marker.replace("tools", "old")),
-        ]:
-            issue = self.git.add_issue(login, title="Report", body=body)
-            issue["state"] = "closed"
-            event = {"action": "closed", "issue": issue, "sender": {"login": "demo"}}
-            react(self.git, self.board, "issues", event)
-        self.assertFalse(self.board.mock_calls)
-        self.assertFalse(self.git.writes)
-
-    def test_stale_close_cannot_follow_a_marker_to_another_issue(self):
-        marker = "<!-- tools-spec-task:001:T001 -->"
-        issue = self.git.add_issue("demo", title="Original", body=marker)
-        issue["state"] = "closed"
-        event = {"action": "closed", "issue": issue.copy()}
-        issue["body"] = "Moved"
-        self.git.add_issue("demo", title="Replacement", body=marker)
-        react(self.git, self.board, "issues", event)
-        self.assertFalse(self.board.mock_calls)
-        self.assertFalse(self.git.writes)
 
     def test_migrate_imported_issue_keeps_snapshot_and_marker(self):
         issue = self.git.add_issue(
@@ -430,7 +320,6 @@ class Flow(unittest.TestCase):
         old = self.git.add_issue("github-actions[bot]", body=marker, labels=[])
         old["state"] = "closed"
         damaged = dict(old, title="[999 T001] Legacy", body="lost marker")
-        event = {"action": "opened", "pull_request": self.pr}
         run.return_value.returncode = 0
         for last, error, message in (
             (json.dumps([old]), ValueError, "Duplicate issues for 999:T001"),
@@ -442,9 +331,7 @@ class Flow(unittest.TestCase):
                 run.reset_mock()
                 with self.assertRaisesRegex(error, message):
                     sync(client, self.board, self.tasks)
-                with self.assertRaisesRegex(error, message):
-                    react(client, self.board, "pull_request", event)
-                self.assertEqual(run.call_count, 2)
+                self.assertEqual(run.call_count, 1)
                 self.assertFalse(self.board.mock_calls)
 
     def test_duplicate_remote_identity_rejected(self):
@@ -454,8 +341,6 @@ class Flow(unittest.TestCase):
         self.git.add_issue("github-actions[bot]", title="Generated", body=marker)
         with self.assertRaises(ValueError):
             sync(self.git, self.board, self.tasks)
-        with self.assertRaises(ValueError):
-            react(self.git, self.board, "issues", {"action": "closed", "issue": issue})
         self.assertFalse(self.git.writes)
         self.assertFalse(self.board.mock_calls)
 

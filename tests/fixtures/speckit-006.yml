@@ -35,7 +35,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: specs
       - &flow
-        uses: colinlemus/spec-kit-github-flow@REPLACE_WITH_REVIEWED_COMMIT_SHA
+        uses: colinlemus/spec-kit-github-flow@4c02ac41b9fce8a6df91e7613d301346cbe06bd2
         with:
           project-number: ${{ vars.SPECKIT_PROJECT_NUMBER }}
           project-token: ${{ secrets.SPECKIT_PROJECT_TOKEN }}

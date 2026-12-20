@@ -8,12 +8,10 @@ from .tasks import parse
 
 KEY = r"([0-9]{3,}):([A-Z][0-9]{2,})"
 MARK = re.compile(r"<!-- ([a-z0-9_.-]+)-spec-task:" + KEY + r" -->")
-BRANCH = re.compile(r"task/" + KEY.replace(":", "-"))
 BODY_LINK = re.compile(r"\]\(([^\s)]+)(\))?")
 START, END = "<!-- speckit:start -->", "<!-- speckit:end -->"
 LABEL = "speckit"
 RANK = {status: rank for rank, status in enumerate(STATUSES)}
-PR_EVENTS = {"pull_request", "pull_request_target"}
 
 
 def catalog(root: Path):
@@ -292,61 +290,3 @@ def reconcile(client, board, tasks, known):
         ):
             board.set_status(node, status)
             print(f"{task.key} → {status}")
-
-
-def react(client, board, event, data):
-    action = data.get("action")
-    if board is None and (event not in PR_EVENTS or action == "closed"):
-        return
-    if event == "issues":
-        if action not in ("closed", "reopened"):
-            return
-        item = data["issue"]
-        key = issue_key(client, item)
-        if not key:
-            return
-        current = issues(client).get(key)
-        if current and current["node_id"] == item["node_id"]:
-            status = "Done" if current["state"] == "closed" else "In Progress"
-            board.set_status(current["node_id"], status)
-        return
-    if event == "push":
-        if data.get("created") or data.get("deleted"):
-            return
-        ref = data["ref"].removeprefix("refs/heads/")
-    elif event in PR_EVENTS:
-        pr = data["pull_request"]
-        if (pr["head"].get("repo") or {}).get("full_name") != client.repo or pr["base"][
-            "ref"
-        ] != "main":
-            return
-        ref = pr["head"]["ref"]
-    else:
-        return
-    match = BRANCH.fullmatch(ref)
-    if not match:
-        return
-    key = ":".join(match.groups())
-    item = issues(client).get(key)
-    if not item:
-        raise ValueError(f"No task for {ref}")
-    if item["state"] == "closed":
-        return
-    status = "In Progress"
-    if event == "push":
-        path = f"/pulls?state=open&base=main&head={client.owner}:{quote(ref, safe='')}"
-        if any(not p["draft"] for p in client.pages(path)):
-            status = "Code Review"
-    elif action == "closed":
-        if pr["merged"]:
-            status = "Ready for Testing"
-    else:
-        path = f"/issues/{pr['number']}/comments"
-        note = f"Refs #{item['number']} · Spec Kit task {key}"
-        if not any(c.get("body") == note for c in client.pages(path + "?per_page=100")):
-            client.rest("POST", path, {"body": note})
-        if not pr["draft"]:
-            status = "Code Review"
-    if board is not None:
-        board.set_status(item["node_id"], status)
-        print(f"{key} → {status}")
