@@ -62,13 +62,23 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(json.loads(kwargs["input"]), data)
         self.assertGreater(kwargs["timeout"], 0)
 
-    def test_empty_workflow_dispatch_response(self):
+    def test_empty_delete_response_but_not_empty_posts(self):
         self.run.return_value.stdout = ""
-        self.assertIsNone(
+        self.assertIsNone(self.client.rest("DELETE", "/labels/old"))
+        with self.assertRaisesRegex(RuntimeError, "invalid JSON"):
             self.client.rest(
                 "POST", "/actions/workflows/speckit.yml/dispatches", {"ref": "main"}
             )
-        )
+
+    def test_login_reads_the_signed_in_user(self):
+        self.run.return_value.stdout = '{"login": "demo"}'
+        self.assertEqual(self.client.login(), "demo")
+        args = self.run.call_args.args[0]
+        self.assertEqual(args[args.index("--method") + 1 :], ["GET", "user"])
+        for stdout in ("{}", '{"login": ""}', "[]"):
+            self.run.return_value.stdout = stdout
+            with self.subTest(stdout=stdout), self.assertRaises(RuntimeError):
+                self.client.login()
 
     def test_pages_preserve_query_and_flatten_objects(self):
         self.run.return_value.stdout = '[[{"id":1}],[],[{"id":2}]]'

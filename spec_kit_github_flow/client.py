@@ -46,6 +46,14 @@ class Client:
             raise ValueError("Unsupported GitHub API method")
         return self._api(method, self._endpoint(path), data, write=method != "GET")
 
+    def login(self) -> str:
+        """Return the account the GitHub CLI is signed in as."""
+        user = self._api("GET", "user")
+        login = user.get("login") if isinstance(user, dict) else None
+        if not isinstance(login, str) or not login:
+            raise RuntimeError("GitHub did not return the signed-in user")
+        return login
+
     def pages(self, path: str) -> Iterator[dict]:
         return self._pages(path)
 
@@ -129,10 +137,7 @@ class Client:
             if delay is None:
                 raise RuntimeError(f"{failure} after 3 attempts")
             time.sleep(delay)
-        if not result.stdout and (
-            method == "DELETE"
-            or (method == "POST" and endpoint.endswith("/dispatches"))
-        ):
+        if not result.stdout and method == "DELETE":
             return None
         try:
             if jq:

@@ -1,17 +1,21 @@
 """Spec Kit GitHub Flow commands, run from a consuming project root."""
 
 import argparse
-import base64
 import hashlib
+import io
 import json
 import os
 import re
 import subprocess
+import tarfile
+from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from spec_kit_github_flow.board import Board
 from spec_kit_github_flow.client import Client
 from spec_kit_github_flow.flow import branch, catalog, validate
+from spec_kit_github_flow.flow import sync as flow_sync
 from spec_kit_github_flow.setup_board import setup_board
 
 ACTION = "4c02ac41b9fce8a6df91e7613d301346cbe06bd2"
@@ -24,6 +28,7 @@ RELEASED_WORKFLOWS = {
     "004-bounded-markdown": "d3585fa2ba9d12950c49b30ddcbf010afea54bae24672492110ec707478d6359",
 }
 WORKFLOW = ".github/workflows/speckit.yml"
+CONFIG = ".specify/github-flow.json"
 VARIABLE = "SPECKIT_PROJECT_NUMBER"
 GUIDANCE = """## Spec Kit GitHub Flow
 
@@ -109,9 +114,7 @@ def publish(root):
         print(f"{task.key} → {branch(task.key)}; dependencies: {blockers}")
     if not (root / WORKFLOW).is_file():
         print("Run Spec Kit GitHub Flow setup before publishing.")
-    print(
-        "Preview only. Publish spec.md and tasks.md by PR to main to trigger GitHub sync."
-    )
+    print("Preview only. Merge spec.md and tasks.md by PR to main, then run sync.")
 
 
 def repository(url):
@@ -126,7 +129,19 @@ def repository(url):
     return Client(match[1]).repo
 
 
-def configure(client):
+def project_number(text):
+    """Parse the committed board configuration."""
+    try:
+        config = json.loads(text)
+    except ValueError:
+        config = None
+    number = config.get("project") if isinstance(config, dict) else None
+    if type(number) is not int or number < 1:
+        raise ValueError(f'Expected {{"project": N}} with a positive N in {CONFIG}')
+    return number
+
+
+def _variable(client):
     page = 1
     while True:
         variables = client.rest("GET", f"/actions/variables?per_page=100&page={page}")[
@@ -134,36 +149,104 @@ def configure(client):
         ]
         number = next((v["value"] for v in variables if v["name"] == VARIABLE), None)
         if number is not None or len(variables) < 100:
-            break
+            return number
         page += 1
+
+
+def configure(client, root):
+    config = root / CONFIG
+    if config.is_symlink():
+        raise ValueError(f"Refusing linked setup path: {CONFIG}")
+    number = (
+        project_number(config.read_text(encoding="utf-8")) if config.exists() else None
+    )
+    migrated = False
+    if number is None:
+        value = _variable(client)
+        if value is not None:
+            if not value.isdecimal() or int(value) < 1:
+                raise ValueError(
+                    "Review the existing project number; refusing to overwrite it"
+                )
+            number, migrated = int(value), True
     if number is not None:
-        if not number.isdecimal() or int(number) < 1:
-            raise ValueError(
-                "Review the existing project number; refusing to overwrite it"
-            )
-        Board(client, int(number), lifecycle=True)
+        Board(client, number, lifecycle=True)
     else:
-        number = str(setup_board(client))
-        client.rest("POST", "/actions/variables", {"name": VARIABLE, "value": number})
+        number = setup_board(client)
+    if not config.exists():
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"project": number}) + "\n", encoding="utf-8")
+        print("Updated", CONFIG)
     if not any(
         row["name"].lower() == "speckit" for row in client.pages("/labels?per_page=100")
     ):
         client.rest("POST", "/labels", {"name": "speckit", "color": "1864AB"})
     print(f"Private project: https://github.com/users/{client.owner}/projects/{number}")
-    print("Set SPECKIT_PROJECT_TOKEN in repository Actions secrets for board updates.")
+    print(f"Review and commit {CONFIG}; sync reads it from main.")
+    if migrated:
+        print(
+            f"Copied {VARIABLE} into {CONFIG}. After it merges you can delete the "
+            f"{VARIABLE} variable and SPECKIT_PROJECT_TOKEN secret and disable Actions."
+        )
 
 
-def dispatch(root, client):
-    installed = workflow().encode()
-    if workflow_bytes((root / WORKFLOW).read_bytes()) != installed:
-        raise ValueError("Review local workflow before requesting sync")
-    remote = client.rest("GET", f"/contents/{WORKFLOW}?ref=main")
-    if workflow_bytes(base64.b64decode(remote.get("content", ""))) != installed:
-        raise ValueError("Publish the reviewed workflow to main before syncing")
-    client.rest("POST", "/actions/workflows/speckit.yml/dispatches", {"ref": "main"})
-    print(
-        f"Requested main sync: https://github.com/{client.repo}/actions/workflows/speckit.yml"
+def _git(root, *args, timeout=60):
+    result = subprocess.run(
+        ["git", *args],
+        cwd=root,
+        check=False,
+        capture_output=True,
+        timeout=timeout,
     )
+    if result.returncode:
+        raise ValueError(f"git {args[0]} failed; check the origin remote and main")
+    return result.stdout
+
+
+@contextmanager
+def published(root):
+    """Yield specs, project number and commit from a fresh fetch of origin/main."""
+    _git(
+        root, "fetch", "--quiet", "--no-tags", "origin", "refs/heads/main", timeout=120
+    )
+    sha = _git(root, "rev-parse", "FETCH_HEAD").decode().strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise ValueError("Unexpected main commit ID")
+    archive = _git(root, "archive", "--format=tar", sha, "specs")
+    config = subprocess.run(
+        ["git", "show", f"{sha}:{CONFIG}"],
+        cwd=root,
+        check=False,
+        capture_output=True,
+        timeout=60,
+    )
+    number = project_number(config.stdout) if not config.returncode else None
+    with TemporaryDirectory(prefix="speckit-main-") as tmp:
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            tar.extractall(tmp, filter="data")
+        yield Path(tmp) / "specs", number, sha
+
+
+def run_sync(client, specs, number):
+    tasks = catalog(specs)
+    validate(tasks)
+    board = None
+    if number is None:
+        print(f"Warning: no {CONFIG} on main; skipping board updates.")
+    else:
+        board = Board(client, number, lifecycle=True)
+    flow_sync(client, board, tasks)
+
+
+def sync(root, client):
+    login = client.login()
+    if login.lower() != client.owner.lower():
+        raise ValueError(
+            f"Only the repository owner ({client.owner}) can sync; signed in as {login}"
+        )
+    with published(root) as (specs, number, sha):
+        print(f"Syncing {client.repo} main at {sha[:12]}")
+        run_sync(client, specs, number)
 
 
 def main():
@@ -195,9 +278,9 @@ def main():
             raise ValueError("A GitHub origin is required")
         client = Client(repository(result.stdout.strip()))
         if args.command == "sync":
-            dispatch(root, client)
+            sync(root, client)
         else:
-            configure(client)
+            configure(client, root)
     except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
         parser.error(str(e))
 
