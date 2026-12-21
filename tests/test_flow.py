@@ -19,9 +19,6 @@ class Fake:
 
     def __init__(self):
         self.data = []
-        self.branches = {"main": "abc"}
-        self.branch_reads = []
-        self.main_sha = "def"
         self.blocks = []
         self.comments = []
         self.pulls = []
@@ -49,12 +46,6 @@ class Fake:
         return list(self.data)
 
     def pages(self, path):
-        if path.startswith("/branches?"):
-            self.branch_reads.append(path)
-            return [
-                {"name": name, "commit": {"sha": sha}}
-                for name, sha in self.branches.items()
-            ]
         if "blocked_by" in path:
             return [{"id": i} for i in self.blocks]
         if "comments" in path:
@@ -71,9 +62,6 @@ class Fake:
 
     def rest(self, method, path, data=None):
         if method == "GET":
-            if path == "/branches/main":
-                self.branch_reads.append(path)
-                return {"commit": {"sha": self.main_sha}}
             if path.startswith("/compare/main..."):
                 ref = path.removeprefix("/compare/main...").partition("?")[0]
                 self.compares.append(ref)
@@ -82,10 +70,7 @@ class Fake:
         self.writes.append((method, path))
         if path == "/issues":
             return self.add_issue("github-actions[bot]", **data)
-        if path == "/git/refs":
-            assert data["ref"].startswith("refs/heads/task/")
-            self.branches[data["ref"][11:]] = data["sha"]
-        elif "blocked_by" in path:
+        if "blocked_by" in path:
             self.blocks.append(data["issue_id"])
         elif "comments" in path:
             self.comments.append(data)
@@ -130,24 +115,14 @@ class Flow(unittest.TestCase):
     def test_sync_idempotent_scoped_with_sources_and_dependencies(self):
         sync(self.git, self.board, self.tasks)
         self.assertEqual(len(self.git.data), 3)
-        self.assertEqual(
-            self.git.branches,
-            {
-                "main": "abc",
-                "task/001-T001": "abc",
-                "task/001-T002": "abc",
-                "task/002-T001": "abc",
-            },
-        )
+        self.assertNotIn("/git/refs", str(self.git.writes))
         self.assertIn("001-search/tasks.md#L2", self.git.data[1]["body"])
         self.assertIn("task/001-T002", self.git.data[1]["body"])
         self.assertEqual(self.git.blocks, [101])
         self.board.ensure_item.assert_any_call("I1", "Backlog")
-        self.git.branches["task/001-T001"] = "work"
         self.git.writes.clear()
         sync(self.git, self.board, self.tasks)
         self.assertFalse(self.git.writes)
-        self.assertEqual(self.git.branches["task/001-T001"], "work")
 
     def test_new_tasks_load_board_once_before_creating_issues_or_branches(self):
         self.board.load_remaining.side_effect = RuntimeError("board unavailable")
@@ -194,7 +169,6 @@ class Flow(unittest.TestCase):
         with patch("spec_kit_git_flow.github.issues.render") as render:
             sync(self.git, self.board, tasks)
         render.assert_not_called()
-        self.assertFalse(self.git.branch_reads)
         self.assertFalse(self.git.writes)
         self.assertFalse(board_writes(self.board))
 
@@ -203,40 +177,25 @@ class Flow(unittest.TestCase):
             self.git.add_issue(login, body="<!-- tools-spec-task:001:T003 -->")
         with self.assertRaisesRegex(ValueError, "Duplicate issues"):
             sync(self.git, self.board, parse("001-search", "- [x] T003 Done"))
-        self.assertFalse(self.git.branch_reads)
         self.assertFalse(self.git.writes)
 
-    def test_all_refs_present_still_repairs_missing_blockers(self):
+    def test_rerun_repairs_missing_blockers(self):
         sync(self.git, self.board, self.tasks)
-        self.assertEqual(self.git.branch_reads, ["/branches?per_page=100"])
-        self.git.branch_reads.clear()
         self.git.writes.clear()
         self.git.blocks.clear()
-        del self.git.branches["main"]
         sync(self.git, self.board, self.tasks)
-        self.assertEqual(self.git.branch_reads, ["/branches?per_page=100"])
         self.assertEqual(
             self.git.writes, [("POST", "/issues/2/dependencies/blocked_by")]
         )
         self.assertEqual(self.git.blocks, [101])
 
-    def test_missing_main_sha_fetched_once_for_all_missing_refs(self):
-        self.git.branches = {"main": None, "task/001-T001": "work"}
+    def test_branches_are_left_to_git(self):
+        self.git.pages = Mock(wraps=self.git.pages)
+        self.git.rest = Mock(wraps=self.git.rest)
         sync(self.git, self.board, self.tasks)
-        self.assertEqual(
-            self.git.branch_reads, ["/branches?per_page=100", "/branches/main"]
-        )
-        self.assertEqual(self.git.branches["task/001-T001"], "work")
-        self.assertEqual(self.git.branches["task/001-T002"], "def")
-        self.assertEqual(self.git.branches["task/002-T001"], "def")
-
-    def test_unavailable_main_fails_before_any_mutation(self):
-        self.git.branches = {"task/001-T001": "work"}
-        self.git.main_sha = ""
-        with self.assertRaisesRegex(RuntimeError, "main"):
-            sync(self.git, self.board, self.tasks)
-        self.assertFalse(self.git.writes)
-        self.assertFalse(self.board.mock_calls)
+        paths = [c.args[0] for c in self.git.pages.call_args_list]
+        paths += [c.args[1] for c in self.git.rest.call_args_list]
+        self.assertFalse([p for p in paths if "/branches" in p or "/git/" in p])
 
     def test_duplicate_and_missing_dependency_fail_before_writes(self):
         for tasks in (self.tasks * 2, self.tasks[1:]):
@@ -268,12 +227,12 @@ class Flow(unittest.TestCase):
         self.assertIn("Handwritten note.", issue["body"])
         self.assertEqual(issue["title"], "[001 T001] Custom")
 
-    def test_closed_is_not_reopened_or_rebranched(self):
+    def test_closed_is_not_reopened(self):
         sync(self.git, self.board, self.tasks)
         self.git.data[0]["state"] = "closed"
-        del self.git.branches["task/001-T001"]
+        self.git.writes.clear()
         sync(self.git, self.board, self.tasks)
-        self.assertNotIn("task/001-T001", self.git.branches)
+        self.assertNotIn("/issues/1", str(self.git.writes))
         self.assertEqual(self.git.data[0]["state"], "closed")
 
     def test_unrelated_reports_cannot_claim_or_block_tasks(self):

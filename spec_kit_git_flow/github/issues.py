@@ -84,28 +84,6 @@ def update(client, issue, task, section):
         client.rest("PATCH", f"/issues/{issue['number']}", changes)
 
 
-def _branch_sha(row):
-    commit = row.get("commit") if isinstance(row, dict) else None
-    sha = commit.get("sha") if isinstance(commit, dict) else None
-    return sha if isinstance(sha, str) and sha.strip() else None
-
-
-def _missing_branches(client, active):
-    missing = {branch(task.key) for task in active}
-    if not missing:
-        return missing, None
-    sha = None
-    for row in client.pages("/branches?per_page=100"):
-        missing.discard(row["name"])
-        if row["name"] == "main":
-            sha = _branch_sha(row)
-    if missing and not sha:
-        sha = _branch_sha(client.rest("GET", "/branches/main"))
-        if not sha:
-            raise RuntimeError("Missing main branch commit SHA")
-    return missing, sha
-
-
 def sync(client, board, tasks):
     validate(tasks)
     known = issues(client)
@@ -115,7 +93,6 @@ def sync(client, board, tasks):
         if not task.done
         and (task.key not in known or known[task.key]["state"] != "closed")
     ]
-    missing, sha = _missing_branches(client, active)
     if active and board is not None:
         board.load_remaining()
     for task in active:
@@ -135,12 +112,9 @@ def sync(client, board, tasks):
             known[task.key] = issue
         else:
             update(client, issue, task, section)
-        ref = branch(task.key)
-        if ref in missing:
-            client.rest("POST", "/git/refs", {"ref": "refs/heads/" + ref, "sha": sha})
         if board:
             board.ensure_item(issue["node_id"], "Backlog")
-        print(f"{task.key} → #{issue['number']} · {ref}", flush=True)
+        print(f"{task.key} → #{issue['number']} · {branch(task.key)}", flush=True)
     for task in active:
         blockers = [
             known[k]["id"]

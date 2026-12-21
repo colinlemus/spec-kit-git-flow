@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 import git_flow as flow
+from spec_kit_git_flow.git import Git
 from spec_kit_git_flow.github.board import STATUSES
 
 
@@ -44,8 +45,8 @@ class ExtensionTests(unittest.TestCase):
                     flow.main()
         self.assertEqual(configure.call_args.args[0].repo, "demo/sample")
         self.assertEqual(configure.call_args.args[1], self.root)
-        self.assertEqual(sync.call_args.args, (self.root, sync.call_args.args[1]))
-        self.assertEqual(sync.call_args.args[1].repo, "demo/sample")
+        sync.assert_called_once_with(self.root)
+        run.assert_called_once()
         self.assertEqual(run.call_args.args[0], ["git", "remote", "get-url", "origin"])
 
     def configured_client(self):
@@ -347,35 +348,60 @@ class SyncTests(unittest.TestCase):
         (self.root / ".specify/github-flow.json").write_text('{"project": 9}\n')
         self.client = Mock(repo="demo/sample", owner="demo")
         self.client.login.return_value = "DeMo"
+        self.github = self.enterContext(
+            patch("git_flow.Client", return_value=self.client)
+        )
+        self.enterContext(
+            patch.object(Git, "url", return_value="git@github.com:demo/sample.git")
+        )
+        self.origin = origin
         self.flow_sync = self.enterContext(patch("git_flow.flow_sync"))
         self.board = self.enterContext(patch("git_flow.Board"))
         self.enterContext(patch("builtins.print"))
 
+    def task_branches(self):
+        return git(
+            self.origin, "for-each-ref", "--format=%(refname)", "refs/heads/task/"
+        )
+
     def test_sync_reads_reviewed_main_not_the_working_tree(self):
-        flow.sync(self.root, self.client)
+        flow.sync(self.root)
+        self.github.assert_called_once_with("demo/sample")
         client, board, tasks = self.flow_sync.call_args.args
         self.assertIs(client, self.client)
         self.assertEqual([t.text for t in tasks], ["Reviewed"])
         self.board.assert_called_once_with(self.client, 4, lifecycle=True)
         self.assertIs(board, self.board.return_value)
+        self.assertEqual(
+            git(self.origin, "rev-parse", "refs/heads/task/001-T001"), self.main
+        )
+        self.assertEqual(self.task_branches(), "refs/heads/task/001-T001")
 
     def test_only_the_owner_can_sync(self):
         self.client.login.return_value = "collaborator"
-        with (
-            patch("git_flow.subprocess.run") as run,
-            self.assertRaisesRegex(ValueError, "owner"),
-        ):
-            flow.sync(self.root, self.client)
-        run.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "owner"):
+            flow.sync(self.root)
+        self.assertEqual(git(self.root, "for-each-ref", "refs/git-flow"), "")
+        self.assertEqual(self.task_branches(), "")
         self.flow_sync.assert_not_called()
         self.board.assert_not_called()
         self.assertEqual(self.client.mock_calls, [unittest.mock.call.login()])
+
+    def test_other_hosts_sync_with_git_only(self):
+        with (
+            patch.object(Git, "url", return_value=str(self.origin)),
+            patch("git_flow.Client", side_effect=AssertionError("GitHub client")),
+        ):
+            flow.sync(self.root)
+        self.flow_sync.assert_not_called()
+        self.board.assert_not_called()
+        self.assertEqual(self.task_branches(), "refs/heads/task/001-T001")
 
     def test_missing_config_on_main_syncs_without_a_board(self):
         git(self.root, "rm", "--quiet", "-f", ".specify/github-flow.json")
         git(self.root, "commit", "--quiet", "-m", "drop config")
         git(self.root, "push", "--quiet", "origin", "HEAD:main")
-        flow.sync(self.root, self.client)
+        flow.sync(self.root)
         self.board.assert_not_called()
         self.assertIsNone(self.flow_sync.call_args.args[1])
 
@@ -395,9 +421,10 @@ class SyncTests(unittest.TestCase):
                 git(self.root, "commit", "--quiet", "-m", case)
                 git(self.root, "push", "--quiet", "--force", "origin", "HEAD:main")
                 with self.assertRaises(error):
-                    flow.sync(self.root, self.client)
+                    flow.sync(self.root)
                 self.flow_sync.assert_not_called()
                 self.board.assert_not_called()
+                self.assertEqual(self.task_branches(), "")
 
 
 class RunSyncTests(unittest.TestCase):
