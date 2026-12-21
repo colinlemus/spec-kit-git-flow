@@ -5,10 +5,11 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, call, patch
 from urllib.parse import parse_qs, urljoin
 
-from spec_kit_github_flow import flow
-from spec_kit_github_flow.client import Client
-from spec_kit_github_flow.flow import catalog, sync
-from spec_kit_github_flow.tasks import parse
+from spec_kit_git_flow.catalog import END, catalog
+from spec_kit_git_flow.github import issues
+from spec_kit_git_flow.github.client import Client
+from spec_kit_git_flow.github.issues import sync
+from spec_kit_git_flow.tasks import parse
 
 
 class Fake:
@@ -157,7 +158,7 @@ class Flow(unittest.TestCase):
 
     def test_unfinished_body_link_run_is_one_candidate(self):
         run = "[a](" * 4000
-        matches = list(flow.BODY_LINK.finditer(run))
+        matches = list(issues.BODY_LINK.finditer(run))
         self.assertEqual(len(matches), 1)
         self.assertEqual(matches[0].span(), (2, len(run)))
 
@@ -172,13 +173,13 @@ class Flow(unittest.TestCase):
             f"- [ ] T001 {literal}[doc](doc.md) [nested](a(b)c) [tail](open",
         )
         folder = "https://github.com/demo/tools/blob/main/specs/001-search/"
-        with patch("spec_kit_github_flow.flow.urljoin", wraps=urljoin) as join:
+        with patch("spec_kit_git_flow.github.issues.urljoin", wraps=urljoin) as join:
             sync(self.git, None, tasks)
         self.assertEqual(
             join.call_args_list, [call(folder, "doc.md"), call(folder, "a(b")]
         )
         self.assertIn(
-            f"\n\n{literal}[doc]({folder}doc.md) [nested]({folder}a(b)c) [tail](open\n{flow.END}",
+            f"\n\n{literal}[doc]({folder}doc.md) [nested]({folder}a(b)c) [tail](open\n{END}",
             issue["body"],
         )
         self.assertTrue(issue["body"].endswith("\n" + note))
@@ -190,7 +191,7 @@ class Flow(unittest.TestCase):
         issue = self.git.add_issue("demo", body="<!-- tools-spec-task:001:T001 -->")
         issue["state"] = "closed"
         tasks = parse("001-search", "- [ ] T001 Closed\n- [x] T002 Done")
-        with patch("spec_kit_github_flow.flow.render") as render:
+        with patch("spec_kit_git_flow.github.issues.render") as render:
             sync(self.git, self.board, tasks)
         render.assert_not_called()
         self.assertFalse(self.git.branch_reads)
@@ -310,7 +311,7 @@ class Flow(unittest.TestCase):
         sync(self.git, self.board, self.tasks)
         self.assertFalse(self.git.writes)
 
-    @patch("spec_kit_github_flow.client.subprocess.run")
+    @patch("spec_kit_git_flow.github.client.subprocess.run")
     def test_late_history_errors_block_sync_and_unrelated_pr_updates(self, run):
         client = Client(self.git.repo)
         self.git.add_issue("demo", body="<!-- tools-spec-task:001:T001 -->")

@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-ENTRY = ".specify/extensions/github-flow/github_flow.py"
+ENTRY = ".specify/extensions/git-flow/git_flow.py"
 
 
 class InstallTests(unittest.TestCase):
@@ -65,7 +65,7 @@ class InstallTests(unittest.TestCase):
         self.assertFalse((installed / "tests").exists())
         skills = project / ".claude/skills"
         for verb in ("setup", "publish", "sync"):
-            skill = skills / f"speckit-github-flow-{verb}" / "SKILL.md"
+            skill = skills / f"speckit-git-flow-{verb}" / "SKILL.md"
             self.assertTrue(skill.is_file(), skill)
             self.assertIn(f"{ENTRY} {verb}", skill.read_text())
 
@@ -73,8 +73,8 @@ class InstallTests(unittest.TestCase):
         event = re.search(r"(?m)^  after_tasks:\n((?:  (?:- |  ).*(?:\n|$))+)", hooks)
         self.assertIsNotNone(event, hooks)
         self.assertIn(
-            "  - extension: github-flow\n"
-            "    command: speckit.github-flow.publish\n"
+            "  - extension: git-flow\n"
+            "    command: speckit.git-flow.publish\n"
             "    enabled: true\n"
             "    optional: false",
             event[1],
@@ -106,7 +106,7 @@ class InstallTests(unittest.TestCase):
         self.assertIn("task/001-T001", run("python3", "-B", ENTRY, "publish"))
         self.assertEqual(run("git", "remote"), "")
         self.assertFalse((home / "gh-called").exists())
-        run(cli, "extension", "remove", "github-flow", "--force")
+        run(cli, "extension", "remove", "git-flow", "--force")
         self.assertFalse(installed.exists())
-        self.assertFalse((skills / "speckit-github-flow-publish" / "SKILL.md").exists())
+        self.assertFalse((skills / "speckit-git-flow-publish" / "SKILL.md").exists())
         self.assertEqual([path.read_bytes() for path in files], snapshot)

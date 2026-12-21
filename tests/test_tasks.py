@@ -2,8 +2,8 @@ import tracemalloc
 import unittest
 from unittest.mock import patch
 
-from spec_kit_github_flow import tasks
-from spec_kit_github_flow.tasks import parse
+from spec_kit_git_flow import tasks
+from spec_kit_git_flow.tasks import parse
 
 
 class TaskTests(unittest.TestCase):
@@ -193,7 +193,7 @@ Not part of the task.
                 self.assertEqual(task.text, description)
 
     def test_titles_that_fit_after_normalization_skip_wrapping(self):
-        with patch("spec_kit_github_flow.tasks.textwrap.shorten") as shorten:
+        with patch("spec_kit_git_flow.tasks.textwrap.shorten") as shorten:
             first, second = parse(
                 "001-demo",
                 "- [ ] T001 [P] **Check**\t  [link](url)\u2003now.\n"

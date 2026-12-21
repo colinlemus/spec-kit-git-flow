@@ -4,7 +4,7 @@ import subprocess
 import unittest
 from unittest.mock import call, patch
 
-from spec_kit_github_flow.client import Client
+from spec_kit_git_flow.github.client import Client
 
 
 def http_failure(status, stdout="secret-token"):
@@ -15,7 +15,7 @@ def http_failure(status, stdout="secret-token"):
 
 class ClientTests(unittest.TestCase):
     def setUp(self):
-        run = patch("spec_kit_github_flow.client.subprocess.run")
+        run = patch("spec_kit_git_flow.github.client.subprocess.run")
         self.run = run.start()
         self.addCleanup(run.stop)
         self.run.return_value = subprocess.CompletedProcess([], 0, '{"number":1}', "")
@@ -89,7 +89,7 @@ class ClientTests(unittest.TestCase):
         self.assertIn("--paginate", args)
         self.assertIn("--slurp", args)
 
-    @patch("spec_kit_github_flow.client.time.sleep")
+    @patch("spec_kit_git_flow.github.client.time.sleep")
     def test_issue_history_projects_all_pages_after_retry(self, sleep):
         issue = {
             "id": 9007199254740993,
@@ -140,8 +140,8 @@ class ClientTests(unittest.TestCase):
             with self.subTest(response=response), self.assertRaises(RuntimeError):
                 list(self.client.pages("/issues"))
 
-    @patch("spec_kit_github_flow.client.time.sleep")
-    @patch("spec_kit_github_flow.client.time.monotonic", return_value=30)
+    @patch("spec_kit_git_flow.github.client.time.sleep")
+    @patch("spec_kit_git_flow.github.client.time.monotonic", return_value=30)
     def test_mutation_pacing_shared_with_rest_but_not_reads(self, monotonic, sleep):
         self.client.rest("PATCH", "/issues/1", {"state": "closed"})
         self.run.return_value.stdout = '{"data":{"viewer":{"id":"A"}}}'
@@ -171,7 +171,7 @@ class ClientTests(unittest.TestCase):
                 self.client.graphql("{ viewer { id } }")
             self.assertNotIn("secret-token", str(error.exception))
 
-    @patch("spec_kit_github_flow.client.time.sleep")
+    @patch("spec_kit_git_flow.github.client.time.sleep")
     def test_read_recovers_on_third_attempt(self, sleep):
         self.run.side_effect = [
             subprocess.TimeoutExpired("secret-token", 10),
@@ -182,7 +182,7 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(self.run.call_count, 3)
         self.assertEqual(sleep.call_args_list, [call(1), call(2)])
 
-    @patch("spec_kit_github_flow.client.time.sleep")
+    @patch("spec_kit_git_flow.github.client.time.sleep")
     def test_transient_reads_stop_after_three_attempts_and_redact(self, sleep):
         for failure, expected in [
             (subprocess.TimeoutExpired("secret-token", 10), "timed out"),
@@ -198,7 +198,7 @@ class ClientTests(unittest.TestCase):
                 self.assertEqual(self.run.call_count, 3)
                 self.assertEqual(sleep.call_args_list, [call(1), call(2)])
 
-    @patch("spec_kit_github_flow.client.time.sleep")
+    @patch("spec_kit_git_flow.github.client.time.sleep")
     def test_retry_discards_partial_pages(self, sleep):
         self.run.side_effect = [
             http_failure(503, '[[{"id":1}]]'),
@@ -207,7 +207,7 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(list(self.client.pages("/issues")), [{"id": 2}, {"id": 3}])
         sleep.assert_called_once_with(1)
 
-    @patch("spec_kit_github_flow.client.time.sleep")
+    @patch("spec_kit_git_flow.github.client.time.sleep")
     def test_graphql_query_retries_despite_post_method(self, sleep):
         self.run.side_effect = [
             http_failure(504),
@@ -218,7 +218,7 @@ class ClientTests(unittest.TestCase):
         )
         sleep.assert_called_once_with(1)
 
-    @patch("spec_kit_github_flow.client.time.sleep")
+    @patch("spec_kit_git_flow.github.client.time.sleep")
     def test_permanent_read_failures_do_not_retry(self, sleep):
         self.run.side_effect = [
             http_failure(403),
@@ -232,7 +232,7 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(self.run.call_count, 3)
         sleep.assert_not_called()
 
-    @patch("spec_kit_github_flow.client.time.sleep")
+    @patch("spec_kit_git_flow.github.client.time.sleep")
     def test_unavailable_service_does_not_retry_writes(self, sleep):
         self.run.return_value = http_failure(503)
         for write in (

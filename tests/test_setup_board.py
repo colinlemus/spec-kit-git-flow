@@ -1,9 +1,9 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from spec_kit_github_flow.board import STATUSES
-from spec_kit_github_flow.client import Client
-from spec_kit_github_flow.setup_board import main, setup_board
+from spec_kit_git_flow.github.board import STATUSES
+from spec_kit_git_flow.github.client import Client
+from spec_kit_git_flow.github.setup_board import main, setup_board
 
 
 def projects(*nodes, cursor=None):
@@ -91,7 +91,9 @@ class SetupBoardTests(unittest.TestCase):
             {"node": board()},
         ]
         with (
-            patch("spec_kit_github_flow.setup_board.Client", return_value=self.client),
+            patch(
+                "spec_kit_git_flow.github.setup_board.Client", return_value=self.client
+            ),
             patch("builtins.print") as output,
         ):
             main(["alice/demo"])
