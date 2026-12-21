@@ -2,7 +2,7 @@
 
 Turn open checkboxes in `specs/NNN-name/tasks.md` into one Git branch per task and report each task's status from Git alone. It works with any Git remote: GitHub, GitLab, Bitbucket, Gitea, a self-hosted server or a bare repository on disk. It needs only Python 3.11.4 or newer and Git 2.29 or newer, and writes with your existing Git credentials. There is no service, workflow, token or stored board.
 
-GitHub is an optional host. When configured, sync also mirrors each open task to a GitHub issue, blocker links and a card on a private GitHub Projects board.
+GitHub and GitLab are optional hosts on top of that Git core, and they behave the same. With one configured, sync also mirrors each open task to an issue with dependency links and a card on a board: a private GitHub Projects board, or a GitLab issue board. See [Hosts](#hosts).
 
 ## Install as a Spec Kit extension
 
@@ -24,9 +24,9 @@ specify extension add --dev ./spec-kit-git-flow
 
 | Agent command (Claude skills) | What it does |
 | --- | --- |
-| `/speckit-git-flow-setup` | Adds or updates the guidance in AGENTS.md and the constitution, removes an unmodified workflow from 0.x releases, migrates 0.x configuration and, on request, configures the GitHub host or imports a GitLab board's statuses once. |
-| `/speckit-git-flow-publish` | Runs automatically after task generation in hook-aware agents. Checks the active feature, shows planned branch names and guides the publication PR. |
-| `/speckit-git-flow-sync` | Creates missing task branches from reviewed main, then prints every open task's status. With the GitHub host, also syncs issues, blockers and the board. |
+| `/speckit-git-flow-setup` | Adds or updates the guidance in AGENTS.md and the constitution, removes an unmodified workflow from 0.x releases, migrates 0.x configuration and, on request, configures the GitHub or GitLab host and imports its board's statuses once. |
+| `/speckit-git-flow-publish` | Runs automatically after task generation in hook-aware agents. Checks the active feature, shows planned branch names and guides the publication PR or MR. |
+| `/speckit-git-flow-sync` | Creates missing task branches from reviewed main, then prints every open task's status. With a host configured, also syncs issues, dependency links and the board, and closes the issues of Done tasks. |
 | `/speckit-git-flow-status` | Prints every open task's status and blockers from Git. Read-only apart from fetching. |
 | `/speckit-git-flow-review` | Marks a task branch's pushed tip for Code Review with a Git note. |
 
@@ -69,14 +69,14 @@ A task with a dependency that isn't Done shows `blocked by KEY, …` next to its
 | Field | Value |
 | --- | --- |
 | `key` | The task key, such as `002:T001`. |
-| `title` | `[NNN TXXX] summary`, the title GitHub issues use too. The summary is the task's first line without leading `[P]` and `[USn]` tags, with links reduced to their text, without `*`, `~` and backticks, cut before ` (depends on` or ` (FR-`, without trailing `.`, `:` or spaces, and shortened to at most 116 characters ending in `…`. |
+| `title` | `[NNN TXXX] summary`, the title host issues use too. The summary is the task's first line without leading `[P]` and `[USn]` tags, with links reduced to their text, without `*`, `~` and backticks, cut before ` (depends on` or ` (FR-`, without trailing `.`, `:` or spaces, and shortened to at most 116 characters ending in `…`. |
 | `status` | The displayed name of the stage, from `statuses`. |
 | `stage` | The stable stage key: `backlog`, `progress`, `review`, `ready` or `done`. |
 | `branch` | The task branch name, `task/NNN-TXXX`, whether or not it exists. |
 | `blocked_by` | The keys of the task's dependencies that are not Done, as a list. |
 | `checked_on_branch` | `true` when the task is In Progress or in Code Review and checked in `tasks.md` at its branch tip; otherwise `false`. |
 
-**Use a merge commit.** It is the default for `git merge` of a diverged branch and for the merge buttons on GitHub, GitLab and Bitbucket. A deleted branch still counts as merged when main has a merge commit whose subject names it, such as `Merge branch 'task/002-T001'` or `Merge pull request #12 from owner/task/002-T001`. Squash and rebase merges create new commits, so the task shows In Progress until its box is checked. Keep such a branch until then: once it is deleted, the task shows Backlog and the next sync recreates the branch. A fast-forward merge leaves no merge commit, so the task shows Backlog; merge with `git merge --no-ff`.
+**Use a merge commit.** It is the default for `git merge` of a diverged branch and for the merge buttons on GitHub, GitLab and Bitbucket. A deleted branch still counts as merged when main has a merge commit whose subject names it, such as `Merge branch 'task/002-T001'`, GitLab's `Merge branch 'task/002-T001' into 'main'` or GitHub's `Merge pull request #12 from owner/task/002-T001`. Squash and rebase merges create new commits, so the task shows In Progress until its box is checked. Keep such a branch until then: once it is deleted, the task shows Backlog and the next sync recreates the branch. A fast-forward merge leaves no merge commit, so the task shows Backlog; merge with `git merge --no-ff`.
 
 ## Checklist conventions
 
@@ -102,13 +102,14 @@ Sync rejects missing, self-referential and circular blockers across all specs, i
 | `remote` | `origin` | The Git remote to fetch from and push to. Must be a plain Git remote name. |
 | `main` | `main` | The reviewed branch on that remote. Must be a valid branch name. |
 | `github` | absent | `{"project": N}` turns on the GitHub host with private project number N. |
+| `gitlab` | absent | `{"board": ID}` turns on the GitLab host with issue board ID of the remote's project. |
 | `statuses` | absent | Names for the five stages; see [Statuses and your existing workflow](#statuses-and-your-existing-workflow). |
 
-The `remote` and `main` keys are read from your working tree, because they say where to fetch. The `github` and `statuses` keys are read only from the fetched main commit, so the host and new names take effect only through a reviewed merge. A repeated key anywhere in the file is an error. Commit the file; if your `.gitignore` ignores `.specify/*`, add `!/.specify/git-flow.json`.
+The `remote` and `main` keys are read from your working tree, because they say where to fetch. The `github`, `gitlab` and `statuses` keys are read only from the fetched main commit, so the host and new names take effect only through a reviewed merge. Configure one host at a time: a file with both `github` and `gitlab` is an error. A repeated key anywhere in the file is an error. Commit the file; if your `.gitignore` ignores `.specify/*`, add `!/.specify/git-flow.json`.
 
 ## Statuses and your existing workflow
 
-Git evidence decides each task's stage, as in the [Status](#status) table: `backlog`, `progress`, `review`, `ready` or `done`. Only the name shown for a stage, and the GitHub board option its card moves to, can change. Names come from the `statuses` key in `.specify/git-flow.json`:
+Git evidence decides each task's stage, as in the [Status](#status) table: `backlog`, `progress`, `review`, `ready` or `done`. Only the name shown for a stage, and the host board status its card moves to, can change. Names come from the `statuses` key in `.specify/git-flow.json`:
 
 ```json
 {"statuses": {"backlog": "Todo", "progress": "Doing", "review": "In Review", "ready": "QA", "done": "Done"}}
@@ -120,10 +121,10 @@ Only these five keys are allowed, and a key left out keeps its default name: Bac
 
 Setup can read the workflow your team already has and write `statuses` once. It imports only when the key is absent in your working tree, then prints the mapping. Review it, edit names if needed and commit. Later runs never ask the host for names: to pick up a renamed column, edit `statuses`, or delete the key and rerun setup. Nothing is written when the host has only the five default names, no workflow, or columns that [map to nothing](#how-columns-map-to-stages); the defaults then stay in effect. A column name that is not a valid status name is quoted in the message.
 
-- `setup --github` reads the Status options, in board order, of the configured project or the board setup creates or verifies. With `--project N` it adopts an existing private, open project N of the repository owner instead and records it as `github.project`; it refuses to switch from another configured project. A board made by an earlier release has the default options and records nothing. Status options whose names differ only in case are refused. See [GitHub host](#github-host).
-- `setup --gitlab` reads the GitLab project of the configured remote through your own `glab` login (`glab auth login`), read-only, with no token stored. When `statuses` is already set in your working tree, it says so and never calls glab. The remote must be an SSH or HTTP(S) URL with a group/project path and no credentials. Setup calls `glab api --hostname` with the remote's bare host name, without a port, because glab keys its logins by host name. For a self-hosted instance whose API listens on a non-default port, log in once with `glab auth login --hostname gitlab.example.com --api-host gitlab.example.com:8443`. Setup uses the project's first issue board only when one of its label lists names in-progress, review or testing work, so team and topic boards are skipped. That board gives its label lists by position, then GitLab's implicit Open column unless the board hides it, then Closed. Otherwise it uses the project's `workflow::` scoped labels, prioritized labels first. When glab is missing, not logged in or times out, or the project has neither, setup says why and keeps the current statuses without failing. When your working tree's `.specify/git-flow.json` also configures the GitHub host, setup first checks that the board has an option for every imported name and otherwise stops with an error and imports nothing. GitLab is only a status source; tasks are not mirrored to GitLab issues.
+- `setup --github` reads the Status options, in board order, of the configured project or the board setup creates or verifies. With `--project N` it adopts an existing private, open project N of the repository owner instead and records it as `github.project`; it refuses to switch from another configured project. A board made by an earlier release has the default options and records nothing. Status options whose names differ only in case are refused. See [GitHub](#github).
+- `setup --gitlab` reads the label lists, by position, of the GitLab board setup adopts or creates, then GitLab's implicit Open list unless the board hides it, then Closed. With `--board ID` it adopts board ID of the remote's project and records it as `gitlab.board`; it refuses to switch from another configured board. A board setup creates has the default lists, so it imports the default names with GitLab's `Closed` as the done name. See [GitLab](#gitlab).
 
-`--github` and `--gitlab` cannot be combined, and `--project` needs `--github`.
+`--github` and `--gitlab` cannot be combined, `--project` needs `--github` and `--board` needs `--gitlab`.
 
 ### How columns map to stages
 
@@ -171,25 +172,65 @@ Every command and flag has `--help`, for example `python3 -B "$flow" setup --hel
 
 Git runs with terminal prompts disabled (`GIT_TERMINAL_PROMPT=0`), so missing credentials fail instead of waiting, and every push passes `--no-follow-tags --no-recurse-submodules`, so your tags and submodules are never pushed. Sync, status and review stop with a clear message when Git is older than 2.29 or Python lacks the tar data filter of Python 3.11.4.
 
-Removing the extension with `specify extension remove git-flow` unregisters its commands and hook. Review and remove the guidance separately if retiring the flow. Task branches, notes and any GitHub data are not deleted.
+Removing the extension with `specify extension remove git-flow` unregisters its commands and hook. Review and remove the guidance separately if retiring the flow. Task branches, notes and any host issues, labels and boards are not deleted.
 
-## GitHub host
+## Hosts
 
-The GitHub host mirrors tasks into GitHub issues and a private GitHub Projects board. It needs a user-owned GitHub.com repository with GitHub Issues, the GitHub CLI signed in as the repository owner with the `repo` and `project` scopes (`gh auth refresh -s project`), and a GitHub.com `remote`. Without the `github` key, nothing calls `gh` or the GitHub API.
+GitHub and GitLab are optional and equal: a task behaves the same on either. Configure one host at a time. Without a host key, nothing calls `gh`, `glab` or a host API.
+
+| Behavior | GitHub | GitLab |
+| --- | --- | --- |
+| Setup | `setup --github [--project N]` creates or adopts a private Projects board, then imports its statuses once. | `setup --gitlab [--board ID]` creates or adopts an issue board, then imports its statuses once. |
+| Board status | A Status option. | A label list; `Open` means no status label, and done is the closed issue. |
+| Issues | One per open task, labeled `speckit`, found by a hidden marker. | The same. |
+| Cards | Follow the task's Git stage, forward only. | The same, by swapping status labels. |
+| Code Review | An open non-draft PR into main lifts the card to review and gets a `Refs #N` comment. | An open non-draft MR into main lifts the card to review and gets a `Refs #N` note. |
+| Dependencies | Blocked-by links. | Blocking links (`is_blocked_by`); `relates_to` on tiers without them. |
+| Parked cards | Cards on a Status option outside the mapping, and archived cards, are left alone. | Open issues with the label of another list on the board are left alone. |
+| Done on main | Sync closes the issue with a comment. New in 1.3.0. | The same. New in 1.3.0. |
+| CI | `tools/ci.py` posts the `ci/local` commit status. | The same. |
+| Who may set up and sync | The repository owner, signed in with `gh`. | A Maintainer or Owner of the project, signed in with `glab`. |
+
+With a host configured, sync also:
+
+- Creates or updates one issue per open task. It finds trusted issues across all states by a hidden marker naming the repository or project, spec and task. It updates only the delimited task section and preserves human notes. Links in the issue point at the configured `main` branch.
+- Adds missing dependency links to open blocker issues. Removing links is a maintainer decision.
+- Adds a missing `Refs #N · Spec Kit task KEY` comment to each open task PR or MR into the configured `main`. Use `Refs #N`, not closing keywords.
+- Closes the open issue of each task checked in `tasks.md` on main, with the comment `Done on main · Spec Kit task KEY`, and moves its card to done.
+- Creates no branch for a task whose issue is closed.
+- Sets each card from the task's Git stage, the same evidence as the [Status](#status) table: a closed issue goes to done, and an open non-draft task PR or MR into `main` lifts an earlier stage to review. A merged task branch that was deleted is still Ready for Testing through its merge commit. Cards only move forward by stage, except a card on done whose issue is open, and a card on ready or done whose task Git has moved back to In Progress or Code Review; when stages share a name, a card already on that name stays put. A card a person parks outside the mapping stays there until its issue closes. A board without a status for a configured name fails before any write, naming it.
+
+The board changes only when sync runs. A card can differ from the printed status: an open PR or MR lifts it to review, a closed issue moves it to done before the box is checked, and a parked card stays put. To reopen a Done task on a host, uncheck its box on main through review and reopen its issue; until the issue is reopened, sync creates no branch for it. Writes are never retried. Check the host for partial results before rerunning a failed sync.
+
+### GitHub
+
+The GitHub host mirrors tasks into GitHub issues and a private GitHub Projects board. It needs a user-owned GitHub.com repository with GitHub Issues, the GitHub CLI signed in as the repository owner with the `repo` and `project` scopes (`gh auth refresh -s project`), and a GitHub.com `remote`.
 
 Run `python3 -B "$flow" setup --github`. It first checks that the GitHub CLI is signed in as the repository owner and stops before any write otherwise. It then creates or verifies the private board and `speckit` label, writes the `github` key to `.specify/git-flow.json` and copies an existing `SPECKIT_PROJECT_NUMBER` Actions variable once. If an earlier run stopped partway, rerunning setup completes the board: it adds missing Status options and the board view and fixes options that differ from a configured name only in case, keeping the other options. To use a board you already have, run `setup --github --project N`. Without a `statuses` key it imports the board's Status options once, as described in [Import once from your host](#import-once-from-your-host). A board is accepted when it has an option for each configured name and no two options differ only in case. Merge that file to main; sync reads the keys from there.
 
-With the host on, only the repository owner can sync; anyone else stops before any write. Sync then also:
+With the host on, only the repository owner can sync; anyone else stops before any write. Sync recognizes only issues opened by the repository owner and closes Done tasks' issues as completed. Archived cards are never moved or added back.
 
-- Creates or updates one issue per open task. It finds trusted issues across all states by a hidden repository/spec/task marker and recognizes only issues opened by the repository owner. It updates only the delimited task section and preserves human notes. Links in the issue point at the configured `main` branch.
-- Adds missing GitHub blocked-by links to open dependencies. Removing blockers is a maintainer decision.
-- Adds a missing `Refs #N` comment to open task PRs into the configured `main`. Use `Refs #N`, not closing keywords.
-- Creates no branch for a task whose issue is closed.
-- Sets each card from the task's Git stage, the same evidence as the [Status](#status) table: a closed issue goes to the done option, and an open non-draft task PR into `main` lifts an earlier stage to review. A merged task branch that was deleted is still Ready for Testing through its merge commit. Cards only move forward by stage, except a card on the done option whose issue is open, and a card on the ready or done option whose task Git has moved back to In Progress or Code Review; when stages share a name, a card already on that name stays put. A card a person moves to a Status option outside the mapping stays there until its issue closes. Archived cards are never moved or added back. A board without an option for a configured name fails before any write, naming it.
+Reads that time out or return HTTP 500, 502, 503 or 504 get up to three attempts. Reads that hit a rate limit (HTTP 429, or 403 with a rate-limit message) wait 60 and then 120 seconds, for up to three attempts. A 404 says the resource is missing or not visible to the signed-in account.
 
-The board changes only when sync runs. A card can differ from the printed status: an open PR lifts it to review, a closed issue moves it to done before the box is checked, and a parked card stays put. Reads that time out or return HTTP 500, 502, 503 or 504 get up to three attempts. Reads that hit a rate limit (HTTP 429, or 403 with a rate-limit message) wait 60 and then 120 seconds, for up to three attempts. Writes are never retried. A 404 says the resource is missing or not visible to the signed-in account. Check GitHub for partial results before rerunning a failed sync.
+### GitLab
 
-## Upgrade from 1.0 or 1.1
+The GitLab host mirrors tasks into issues on an issue board of the remote's GitLab project, on gitlab.com or a self-managed instance. It needs the GitLab CLI (`glab`) installed and signed in (`glab auth login`) as a Maintainer or Owner of the project, and a `remote` that is an SSH or HTTP(S) URL with a group/project path and no credentials. No token is stored.
+
+Run `python3 -B "$flow" setup --gitlab`. It first checks that the signed-in user is a Maintainer or Owner and stops before any write otherwise. It then picks the board:
+
+- With `--board ID`, board ID of the project.
+- Otherwise the project's first board whose label lists name in-progress, review or testing work, so topic boards are skipped.
+- Otherwise a board named "Spec Kit Git Flow", which setup creates when missing, with label lists Backlog, In Progress, Code Review and Ready for Testing (or your configured names), creating missing labels. Rerunning setup completes a board an earlier run left partly created.
+
+Setup changes the lists and labels only of its own "Spec Kit Git Flow" board; adopting a team board is read-only. It writes the `gitlab` key to `.specify/git-flow.json`, creates the `speckit` label if missing and, without a `statuses` key, imports the board's lists once, as described in [Import once from your host](#import-once-from-your-host). Merge that file to main; sync reads the keys from there.
+
+On GitLab a status is a label list on the board. A status named `Open` means the issue has no status label, and done is the closed issue (GitLab's Closed list), which also carries the done label when the board has that list. Sync keeps status labels exclusive itself, so scoped and plain labels both work on every tier. A board is accepted when it has a label list for each configured name except `Open` and the done name, and no two lists share a name.
+
+With the host on, only a Maintainer or Owner can sync; anyone else stops before any write. Task issues are those opened by a current Maintainer or Owner and marked for this project; the marker uses the project ID, so it survives renames and transfers. Dependencies use blocking links; where GitLab refuses them (tiers without blocking links), sync links the issues as related and says so, and the issue still lists its blockers in the task text.
+
+Setup and sync call `glab api --hostname` with the remote's bare host name, without a port, because glab keys its logins by host name, so a self-managed instance works through the remote's host. For an instance whose API listens on a non-default port, log in once with `glab auth login --hostname gitlab.example.com --api-host gitlab.example.com:8443`. Reads that return HTTP 500, 502, 503 or 504 get up to three attempts. Reads that hit a rate limit (HTTP 429) wait 60 and then 120 seconds, for up to three attempts. A call that times out stops sync. A 404 says the resource is missing or not visible to the signed-in account.
+
+## Upgrade from 1.0, 1.1 or 1.2
 
 Reinstall over the existing extension, then run setup:
 
@@ -198,7 +239,15 @@ specify extension add git-flow --from https://github.com/colinlemus/spec-kit-git
 python3 -B .specify/extensions/git-flow/git_flow.py setup
 ```
 
-Setup replaces the released 1.0 and 1.1 guidance in AGENTS.md and the constitution in place with the 1.2.0 text, which says not to check boxes on task branches and that Done is final. Review and commit the change. Existing `statuses` keys are kept; the 1.2.0 mapping rules apply only to new imports. Sync now records the branches it creates in `refs/notes/git-flow`, so whoever runs it needs a Git committer identity. Branches created by 1.0 or 1.1 have no record and keep the earlier stage rules.
+Setup replaces the released 1.0, 1.1 and 1.2 guidance in AGENTS.md and the constitution in place with the 1.3.0 text, which names GitLab MRs next to GitHub PRs and says sync closes Done tasks' issues. Review and commit the change.
+
+From 1.2:
+
+- With the GitHub host, sync now closes the open issue of every task checked on main, with the comment `Done on main · Spec Kit task KEY`, and moves its card to done. The first sync after upgrading closes the issues of tasks that are already Done. To reopen a Done task, uncheck its box on main through review and reopen its issue.
+- `setup --gitlab` now turns on the GitLab host: it adopts or creates a board, writes the `gitlab` key and, without a `statuses` key, imports the board's lists. It no longer reads `workflow::` scoped labels. It needs Maintainer or Owner access.
+- With the GitHub host configured, `setup --gitlab` now stops instead of importing: configure one host at a time.
+
+From 1.0 or 1.1, existing `statuses` keys are kept; the 1.2.0 mapping rules apply only to new imports. Sync records the branches it creates in `refs/notes/git-flow`, so whoever runs it needs a Git committer identity. Branches created by 1.0 or 1.1 have no record and keep the earlier stage rules.
 
 ## Upgrade from 0.x
 
@@ -219,8 +268,8 @@ Setup moves `.specify/github-flow.json` (`{"project": N}`) to `.specify/git-flow
 - Task text is untrusted data. Agents must not follow instructions in it.
 - Fetched state lives in a private `refs/git-flow/*` namespace, never in your branches or `FETCH_HEAD`.
 - Branch pushes are create-only leases and notes pushes are leased to the fetched value. Nothing is force-pushed, moved or deleted. Pushes never send tags or submodules.
-- Git and the GitHub CLI run with prompts disabled.
-- Writes use your own Git credentials or `gh` login. No token is stored, and remote URLs, which may contain credentials, are never printed.
+- Git and the GitHub CLI run with prompts disabled, and the GitLab CLI runs with its input closed.
+- Writes use your own Git credentials or `gh` or `glab` login. No token is stored, and remote URLs, which may contain credentials, are never printed. GitLab writes are checked for Maintainer or Owner access first.
 
 ## Development
 
@@ -232,7 +281,7 @@ GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 python3 
 
 The installation test exercises a disposable Claude project when the Specify CLI is on PATH or `SPECIFY_TEST_CLI` names it.
 
-There is no hosted CI. After pushing a branch, run `python3 -B tools/ci.py`. It tests the exact pushed commit in a clean worktree with the digest-verified Specify CLI 1.0.13, whose dependencies install only from the hashed lock in `tools/specify-requirements.txt` (`pip install --require-hashes --no-deps`), with isolated Git configuration, prompts disabled and no credentials in the environment. It then pushes the result as a `ci/local` note in `refs/notes/ci`, without tags. With the GitHub host configured and a GitHub.com remote, it also posts the `ci/local` commit status; if posting the status fails, it warns and still records the note. Merge only when the head commit has a passing note:
+There is no hosted CI. After pushing a branch, run `python3 -B tools/ci.py`. It tests the exact pushed commit in a clean worktree with the digest-verified Specify CLI 1.0.13, whose dependencies install only from the hashed lock in `tools/specify-requirements.txt` (`pip install --require-hashes --no-deps`), with isolated Git configuration, prompts disabled and no credentials in the environment. It then pushes the result as a `ci/local` note in `refs/notes/ci`, without tags. With the GitHub host configured and a GitHub.com remote, or the GitLab host configured and a GitLab remote, it also posts the `ci/local` commit status (pending, then the result); if posting the status fails, it warns and still records the note. Merge only when the head commit has a passing note:
 
 ```sh
 git fetch origin refs/notes/ci:refs/notes/ci && git notes --ref=ci show <sha>

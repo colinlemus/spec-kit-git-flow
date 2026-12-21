@@ -14,34 +14,45 @@ The Git flow needs only Git and the operator's own credentials for the
 configured remote (`origin` unless `.specify/git-flow.json` names another).
 Never print or paste remote URLs; they may contain credentials.
 
-The GitHub host is optional. Only if the owner wants GitHub issues and a
-private Projects board, confirm the GitHub owner/repo, then run
+GitHub and GitLab are optional, equal hosts; configure at most one. With a
+host, sync also mirrors each open task to an issue and a board card, links
+dependencies, references task PRs or MRs and closes the issues of Done tasks.
+Never put tokens in chat or files.
+
+Only if the owner wants GitHub issues and a private Projects board, confirm
+the GitHub owner/repo, then run
 `python3 -B .specify/extensions/git-flow/git_flow.py setup --github`. It first
 checks that the GitHub CLI is signed in as the repository owner and stops
 before any write otherwise. It then creates or verifies the private project
 and issue label, completing a board an earlier run left partly created, and
 writes the `github` key to `.specify/git-flow.json`, copying an existing
 SPECKIT_PROJECT_NUMBER variable once. It needs the repository owner's GitHub
-CLI login with the `project` scope; never put tokens in chat or files. To
-adopt an existing private project of the repository owner instead, add
-`--project N`.
+CLI login with the `project` scope. To adopt an existing private project of
+the repository owner instead, add `--project N`.
 
-Setup can import the team's existing workflow names once into the `statuses`
-key of `.specify/git-flow.json`, only when that key is absent. With
-`--github` it reads the project's Status options. If the repository is on
-GitLab and the owner wants its board names, run
-`python3 -B .specify/extensions/git-flow/git_flow.py setup --gitlab`. When
-`statuses` is already set it does not contact GitLab. Otherwise it reads the
-issue board or `workflow::` labels once through the operator's own `glab`
-login, read-only, calling glab with the remote's bare host name; for an API on
-a non-default port the operator logs in with
-`glab auth login --hostname HOST --api-host HOST:PORT`. It keeps the defaults
-with an explanation when glab or the board is unavailable, and imports nothing
-when the columns have no working or distinct done column. When the GitHub
-host is also configured, it checks the mapping against that board first and
-stops if an imported name is missing there. Show the owner the printed stage →
-name mapping and have them review or edit it before committing. To import
-again, delete the key and rerun setup.
+Only if the repository is on GitLab and the owner wants GitLab issues and an
+issue board, run
+`python3 -B .specify/extensions/git-flow/git_flow.py setup --gitlab`. It needs
+the operator's own `glab` login (`glab auth login`) as a Maintainer or Owner of
+the project, checks that access and stops before any write otherwise. It
+adopts the project's first board whose label lists name in-progress, review or
+testing work, or creates or completes a board named "Spec Kit Git Flow" with
+label lists Backlog, In Progress, Code Review and Ready for Testing. Adopting a
+team board changes none of its lists or labels. To adopt a specific board, add
+`--board ID`. It writes the `gitlab` key to `.specify/git-flow.json` and
+creates the `speckit` label if missing. On GitLab a status is a label list; a
+status named Open means no status label, and Done is the closed issue. Setup
+calls glab with the remote's bare host name, so self-managed GitLab works; for
+an API on a non-default port the operator logs in with
+`glab auth login --hostname HOST --api-host HOST:PORT`.
+
+Setup refuses to configure a second host or switch to another project or
+board; the owner edits `.specify/git-flow.json` by hand for that. With either
+host, when the `statuses` key is absent, setup imports the board's statuses
+once into it: GitHub Status options, or GitLab label lists followed by Open
+(unless the board hides it) and Closed. It imports nothing when the columns have no working or distinct done
+column. Show the owner the printed stage → name mapping and have them review
+or edit it before committing. To import again, delete the key and rerun setup.
 
 Report any missing access. Submit only the reviewed setup changes via the
-repository's normal PR process. Do not merge automatically.
+repository's normal PR or MR process. Do not merge automatically.
