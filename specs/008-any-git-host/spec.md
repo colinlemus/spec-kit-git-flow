@@ -1,5 +1,7 @@
 # Work with any Git host (1.0.0)
 
+**Verified on main**: #73, #74, #75, #76, #77, #78, #79 and #80. End to end on a bare local remote without `gh`: sync, In Progress, review, merge, check → Done.
+
 As the owner I want Spec Kit task tracking to depend on Git only, so it works
 with any remote: GitHub, GitLab, Bitbucket, Gitea, a self-hosted server or a
 bare repository on disk. Today every step needs the GitHub CLI and the GitHub
