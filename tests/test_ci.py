@@ -2,11 +2,15 @@ import hashlib
 import os
 import re
 import subprocess
+import sys
 import unittest
+from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock, patch
 
+from spec_kit_git_flow import config
 from tools import ci
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -14,8 +18,30 @@ SHA = "a" * 40
 GOOD = b"verified wheel"
 NOTE = "ci/local: success · 5 tests passed with specify 1.0.13"
 RUN = subprocess.run
+LOAD = config.load
 MANIFEST = 'schema_version: "1.0"\nextension:\n  id: demo\n  version: "{}"\n'
 SHIPPED = "/*\n!extension.yml\n!pkg/\npkg/?*\n!pkg/*.py\n"
+
+
+def gitlab_client(test, client):
+    module = ModuleType("spec_kit_git_flow.gitlab.client")
+    module.Client = Mock(return_value=client)
+    test.enterContext(
+        patch.dict(sys.modules, {"spec_kit_git_flow.gitlab.client": module})
+    )
+    return module.Client
+
+
+def gitlab_settings(test, board=5):
+    load = LOAD
+    test.enterContext(
+        patch(
+            "tools.ci.config.load",
+            side_effect=lambda root: SimpleNamespace(
+                **{**asdict(load(root)), "gitlab": {"board": board}}
+            ),
+        )
+    )
 
 
 def git(cwd, *args):
@@ -345,6 +371,130 @@ class CITests(unittest.TestCase):
                 if posted:
                     self.make.assert_called_once_with("demo/tools")
 
+    def gitlab(self):
+        gitlab_settings(self)
+        self.lab = Mock()
+        self.settings('{"remote": "origin"}')
+        self.origin = "git@gitlab.example.com:group/sub/tools.git"
+        return gitlab_client(self, self.lab)
+
+    def posted(self):
+        return [c.args for c in self.lab.post.call_args_list]
+
+    def test_gitlab_host_posts_pending_then_result(self):
+        for suite, code, state, description in (
+            (self.suite, 0, "success", "5 tests passed with specify 1.0.13"),
+            (
+                (1, "Ran 5 tests\n\nFAILED (failures=1)\n"),
+                1,
+                "failed",
+                "The offline suite failed or skipped tests",
+            ),
+        ):
+            with self.subTest(state=state):
+                self.setUp()
+                make = self.gitlab()
+                self.suite = suite
+                self.assertEqual(ci.main([]), code)
+                make.assert_called_once_with("gitlab.example.com", "group/sub/tools")
+                self.lab.require_maintainer.assert_called_once_with()
+                self.assertEqual(
+                    self.posted(),
+                    [
+                        (
+                            f"statuses/{SHA}",
+                            {
+                                "state": "pending",
+                                "name": "ci/local",
+                                "description": "Running the offline suite",
+                            },
+                        ),
+                        (
+                            f"statuses/{SHA}",
+                            {
+                                "state": state,
+                                "name": "ci/local",
+                                "description": description,
+                            },
+                        ),
+                    ],
+                )
+                self.make.assert_not_called()
+                self.client.rest.assert_not_called()
+                self.assertTrue(
+                    self.recorded()[0].startswith(
+                        f"ci/local: {'success' if code == 0 else 'failure'} · "
+                    )
+                )
+
+    def test_gitlab_post_failure_warns_and_still_records_the_note(self):
+        for failures in (
+            [RuntimeError("secret-token refused"), None],
+            [None, OSError("secret-token gone")],
+            [ValueError("secret-token bad"), ValueError("secret-token bad")],
+        ):
+            with self.subTest(failures=failures):
+                self.setUp()
+                self.gitlab()
+                self.lab.post.side_effect = failures
+                self.assertEqual(ci.main([]), 0)
+                self.assertEqual(self.recorded()[0], NOTE)
+                self.assertEqual(len(self.posted()), 2)
+                self.assertIn(
+                    "ci: warning: could not post the ci/local", self.printed()
+                )
+                self.assertNotIn("secret", self.printed())
+                self.assertNotIn("gitlab.example.com", self.printed())
+
+    def test_gitlab_access_or_client_failure_posts_nothing_and_records_note(self):
+        for where in ("require", "client"):
+            with self.subTest(where=where):
+                self.setUp()
+                make = self.gitlab()
+                error = RuntimeError("secret-token stderr")
+                if where == "require":
+                    self.lab.require_maintainer.side_effect = error
+                else:
+                    make.side_effect = error
+                self.assertEqual(ci.main([]), 0)
+                self.assertEqual(self.recorded()[0], NOTE)
+                self.lab.post.assert_not_called()
+                self.assertIn("ci: warning: ", self.printed())
+                self.assertNotIn("secret", self.printed())
+
+    def test_gitlab_invalid_remote_warns_without_posting(self):
+        for origin in (
+            "https://user:secret@gitlab.example.com/group/tools.git",
+            "/srv/secret/tools.git",
+            "https://gitlab.example.com/tools",
+        ):
+            with self.subTest(origin=origin):
+                self.setUp()
+                make = self.gitlab()
+                self.origin = origin
+                self.assertEqual(ci.main([]), 0)
+                self.assertEqual(self.recorded()[0], NOTE)
+                make.assert_not_called()
+                self.lab.post.assert_not_called()
+                self.assertIn("ci: warning: ", self.printed())
+                self.assertNotIn("secret", self.printed())
+                self.assertNotIn("gitlab.example.com", self.printed())
+
+    def test_gitlab_host_never_posts_to_github(self):
+        self.gitlab()
+        (self.root / ".specify/github-flow.json").write_text('{"project": 1}\n')
+        self.origin = "git@github.com:demo/tools.git"
+        self.assertEqual(ci.main([]), 0)
+        self.make.assert_not_called()
+        self.client.rest.assert_not_called()
+        self.assertEqual(len(self.posted()), 2)
+
+    def test_github_host_never_imports_the_gitlab_client(self):
+        make = gitlab_client(self, Mock())
+        self.assertEqual(ci.main([]), 0)
+        make.assert_not_called()
+        self.assertEqual(self.statuses(), ["pending", "success"])
+
     def test_bad_digest_fails_before_anything_runs(self):
         self.download.return_value = Response(b"tampered")
         self.assertEqual(ci.main([]), 1)
@@ -484,6 +634,15 @@ class NotesTests(unittest.TestCase):
         self.sha = self.commit('{"remote": "forge", "github": {"project": 1}}\n')
         self.assertEqual(ci.main([]), 0)
         self.assertTrue(self.remote_note(self.sha).startswith("ci/local: success"))
+        self.clean()
+
+    def test_gitlab_host_on_plain_remote_warns_and_records_note(self):
+        gitlab_settings(self)
+        make = gitlab_client(self, Mock())
+        self.assertEqual(ci.main([]), 0)
+        make.assert_not_called()
+        self.assertTrue(self.remote_note(self.sha).startswith("ci/local: success"))
+        self.assertIn("ci: warning: ", self.printed())
         self.clean()
 
     def test_rejected_notes_push_fails_without_retry(self):
