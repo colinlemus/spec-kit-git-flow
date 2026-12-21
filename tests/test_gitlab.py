@@ -108,7 +108,7 @@ class ColumnsTests(unittest.TestCase):
         )
         self.assertEqual(
             gitlab.columns("git@gitlab.com:group/proj.git"),
-            (["To Do", "Doing", "QA", "Closed"], None),
+            (["To Do", "Doing", "QA", "Open", "Closed"], None),
         )
         self.run.assert_called_once()
 
@@ -120,7 +120,44 @@ class ColumnsTests(unittest.TestCase):
             ]
         )
         columns, _ = gitlab.columns(REMOTE)
-        self.assertEqual(columns, ["workflow::Doing", "Closed"])
+        self.assertEqual(columns, ["workflow::Doing", "Open", "Closed"])
+
+    def test_hidden_open_list_is_left_out(self):
+        self.respond(
+            [{"id": 1, "hide_backlog_list": True, "lists": lists((0, label("Doing")))}]
+        )
+        self.assertEqual(gitlab.columns(REMOTE), (["Doing", "Closed"], None))
+
+    def test_open_is_backlog_only_when_the_board_has_no_backlog_list(self):
+        from spec_kit_git_flow.workflow import map_statuses
+
+        self.respond(
+            [{"id": 1, "lists": lists((0, label("To Do")), (1, label("Doing")))}]
+        )
+        self.assertEqual(map_statuses(gitlab.columns(REMOTE)[0])["backlog"], "To Do")
+        self.respond(
+            [{"id": 1, "lists": lists((0, label("Doing")), (1, label("Review")))}]
+        )
+        mapping = map_statuses(gitlab.columns(REMOTE)[0])
+        self.assertEqual(
+            [mapping[s] for s in ("backlog", "progress", "review", "done")],
+            ["Open", "Doing", "Review", "Closed"],
+        )
+
+    def test_prioritized_scoped_labels_come_first_by_priority(self):
+        self.respond(
+            [],
+            [
+                {"name": "workflow::Done", "priority": 9},
+                {"name": "workflow::Alpha"},
+                {"name": "workflow::To Do", "priority": 1},
+                {"name": "workflow::Doing", "priority": 5},
+            ],
+        )
+        self.assertEqual(
+            gitlab.columns(REMOTE)[0],
+            ["workflow::To Do", "workflow::Doing", "workflow::Done", "workflow::Alpha"],
+        )
 
     def test_argv_is_read_only_glab_api_with_hostname_and_encoded_path(self):
         self.respond([{"id": 1, "lists": lists((0, label("Doing")))}])

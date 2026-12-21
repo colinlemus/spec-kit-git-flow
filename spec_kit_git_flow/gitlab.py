@@ -9,6 +9,7 @@ _HOST = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?")
 _SEGMENT = re.compile(r"[\w.-]+", re.ASCII)
 _SCP = re.compile(r"(?:[^@/:]+@)?([^@/:]+):(.*)", re.DOTALL)
 _SCOPE = "workflow::"
+_OPEN = "Open"
 _CLOSED = "Closed"
 _INVALID = (
     "Expected a GitLab SSH or HTTP(S) remote with a group/project path "
@@ -98,7 +99,8 @@ def _board(boards):
     boards = [b for b in _rows(boards) if type(b.get("id")) is int]
     if not boards:
         return []
-    lists = _rows(min(boards, key=lambda b: b["id"]).get("lists") or [])
+    board = min(boards, key=lambda b: b["id"])
+    lists = _rows(board.get("lists") or [])
     names = []
     for row in sorted(
         lists,
@@ -108,6 +110,8 @@ def _board(boards):
         name = label.get("name") if isinstance(label, dict) else None
         if isinstance(name, str) and name.strip():
             names.append(name)
+    if names and board.get("hide_backlog_list") is not True:
+        names.append(_OPEN)
     return names
 
 
@@ -115,8 +119,11 @@ def columns(url):
     """Return (column names, None), or (None, a printable reason).
 
     The first board (lowest id) gives its label lists by position, then
-    GitLab's implicit Closed column. With no label lists, the project's
-    workflow:: scoped labels are used in the order GitLab returns them.
+    GitLab's implicit Open column unless the board hides it, then Closed.
+    Open comes last among the open columns so a board's own backlog list wins
+    and Open is used only when it has none. With no label lists, the
+    project's workflow:: scoped labels are used, prioritized labels first by
+    priority, then the rest in the order GitLab returns them.
     """
     host, path = project(url)
     encoded = quote(path, safe="")
@@ -130,10 +137,17 @@ def columns(url):
         )
     except _Unavailable as e:
         return None, str(e)
-    names = [
-        row["name"]
+    scoped = [
+        row
         for row in labels
         if isinstance(row.get("name"), str) and row["name"].startswith(_SCOPE)
+    ]
+    ranked = sorted(
+        (row for row in scoped if type(row.get("priority")) is int),
+        key=lambda row: row["priority"],
+    )
+    names = [row["name"] for row in ranked] + [
+        row["name"] for row in scoped if type(row.get("priority")) is not int
     ]
     if names:
         return names, None
