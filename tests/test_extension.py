@@ -215,8 +215,9 @@ class ExtensionTests(unittest.TestCase):
         for path, heading in ((self.rules, "constitution"), (self.agents, "Other")):
             text = path.read_text()
             self.assertIn(heading, text)
-            self.assertEqual(text.count("## Spec Kit GitHub Flow"), 1)
-            self.assertIn("sync command on reviewed main", text)
+            self.assertEqual(text.count("## Spec Kit Git Flow"), 1)
+            self.assertNotIn("## Spec Kit GitHub Flow", text)
+            self.assertIn("Sync on reviewed main", text)
             self.assertNotIn("main workflow", text)
 
     def test_setup_removes_only_exact_released_workflows(self):
@@ -246,19 +247,54 @@ class ExtensionTests(unittest.TestCase):
         self.assertEqual(self.workflow.read_text(), "another workflow")
         self.assertEqual(self.rules.read_text(), "# Existing constitution\n")
 
-    def test_released_guidance_is_replaced_and_custom_guidance_kept(self):
-        old = flow.RELEASED_GUIDANCE[0]
-        self.agents.write_text("# Other instructions\n\n" + old + "\n## Later\n")
-        custom = "# Rules\n\n## Spec Kit GitHub Flow\n\nOur own process.\n"
-        self.rules.write_text(custom)
+    def test_every_released_guidance_block_is_replaced(self):
+        self.assertEqual(len(flow.RELEASED_GUIDANCE), 2)
+        for old in flow.RELEASED_GUIDANCE:
+            self.assertTrue(old.startswith("## Spec Kit GitHub Flow\n"))
+            self.agents.write_text("# Other instructions\n\n" + old + "\n## Later\n")
+            self.rules.write_text(old)
+            flow.setup(self.root)
+            self.assertEqual(
+                self.agents.read_text(),
+                "# Other instructions\n\n" + flow.GUIDANCE + "\n## Later\n",
+            )
+            self.assertEqual(self.rules.read_text(), flow.GUIDANCE)
+
+    def test_the_0_4_0_guidance_is_a_released_block(self):
+        self.assertIn("sync command on reviewed main", flow.RELEASED_GUIDANCE[1])
+        self.assertIn("main workflow owns", flow.RELEASED_GUIDANCE[0])
+        self.assertTrue(flow.GUIDANCE.startswith("## Spec Kit Git Flow\n"))
+        self.assertNotIn("GitHub Flow", flow.GUIDANCE)
+
+    def test_current_guidance_is_left_unchanged(self):
+        text = "# Other instructions\n\n" + flow.GUIDANCE + "\nLocal note.\n"
+        self.agents.write_text(text)
         with patch("builtins.print") as output:
             flow.setup(self.root)
+        self.assertEqual(self.agents.read_text(), text)
+        self.assertNotIn("AGENTS.md", str(output.call_args_list))
+
+    def test_customized_guidance_under_either_heading_is_kept(self):
+        for heading in ("## Spec Kit GitHub Flow", "## Spec Kit Git Flow"):
+            custom = f"# Rules\n\n{heading}\n\nOur own process.\n"
+            self.rules.write_text(custom)
+            self.agents.write_text(custom)
+            with patch("builtins.print") as output:
+                flow.setup(self.root)
+            self.assertEqual(self.rules.read_text(), custom)
+            self.assertEqual(self.agents.read_text(), custom)
+            printed = str(output.call_args_list)
+            self.assertIn("customized", printed)
+            self.assertIn("AGENTS.md", printed)
+            self.assertIn("constitution.md", printed)
+
+    def test_guidance_is_appended_to_files_without_it(self):
+        self.rules.unlink()
+        flow.setup(self.root)
         self.assertEqual(
-            self.agents.read_text(),
-            "# Other instructions\n\n" + flow.GUIDANCE + "\n## Later\n",
+            self.agents.read_text(), "# Other instructions\n\n" + flow.GUIDANCE
         )
-        self.assertEqual(self.rules.read_text(), custom)
-        self.assertIn("customized", str(output.call_args_list))
+        self.assertEqual(self.rules.read_text(), flow.GUIDANCE)
 
     def test_symlink_target_refused_before_writing(self):
         self.agents.unlink()

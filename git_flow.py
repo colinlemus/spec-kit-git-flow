@@ -33,17 +33,17 @@ RELEASED_WORKFLOWS = {
 WORKFLOW = ".github/workflows/speckit.yml"
 LEGACY = ".specify/github-flow.json"
 VARIABLE = "SPECKIT_PROJECT_NUMBER"
-GUIDANCE = """## Spec Kit GitHub Flow
+GUIDANCE = """## Spec Kit Git Flow
 
-Publish the reviewed spec.md and tasks.md together by PR to main. Keep task IDs
-stable within a spec. Name explicit blockers as "depends on T001" or "depends on
-002:T001". The owner's sync command on reviewed main owns issue and branch
-creation; do not run a second task importer. Use one task branch per open issue
-(task/001-T001). Push work for In Progress. Reference the issue with Refs
-#number in a non-draft PR for Code Review. Merge means Ready for Testing. Close
-the issue for Done only after verification; reopen it if verification fails.
-Run sync after a spec PR merges and after pushing, opening, readying, merging or
-closing task work; it sets every status from GitHub's current state.
+Publish the reviewed spec.md and tasks.md together by PR or merge to main. Keep
+task IDs stable within a spec. Name explicit blockers as "depends on T001" or
+"depends on 002:T001". Sync on reviewed main owns task branch creation; do not
+run a second task importer. Use one task branch per open task (task/001-T001).
+Push work for In Progress. Run `git_flow.py review KEY`, or open a non-draft PR
+with Refs #number when the GitHub host is configured, for Code Review. Merge
+with a merge commit for Ready for Testing. Check the task's box on main after
+verification for Done. To reopen, push new commits to the task branch. Run sync
+after a spec merges and after task work; run status any time.
 """
 KEY = re.compile(r"[0-9]{3,}:[A-Z][0-9]{2,}")
 GITHUB = re.compile(
@@ -60,7 +60,20 @@ Push work for In Progress. Reference the issue with Refs #number in a non-draft
 PR for Code Review. Merge means Ready for Testing. Close the issue for Done
 only after verification; reopen it if verification fails.
 """,
+    """## Spec Kit GitHub Flow
+
+Publish the reviewed spec.md and tasks.md together by PR to main. Keep task IDs
+stable within a spec. Name explicit blockers as "depends on T001" or "depends on
+002:T001". The owner's sync command on reviewed main owns issue and branch
+creation; do not run a second task importer. Use one task branch per open issue
+(task/001-T001). Push work for In Progress. Reference the issue with Refs
+#number in a non-draft PR for Code Review. Merge means Ready for Testing. Close
+the issue for Done only after verification; reopen it if verification fails.
+Run sync after a spec PR merges and after pushing, opening, readying, merging or
+closing task work; it sets every status from GitHub's current state.
+""",
 )
+HEADINGS = ("## Spec Kit GitHub Flow", "## Spec Kit Git Flow")
 
 
 def workflow_bytes(content: bytes) -> bytes:
@@ -76,8 +89,8 @@ def _guidance(text, filename):
     for old in RELEASED_GUIDANCE:
         if old in text:
             return text.replace(old, GUIDANCE, 1)
-    if "## Spec Kit GitHub Flow" in text:
-        print(f"Review the customized Spec Kit GitHub Flow guidance in {filename}.")
+    if any(heading in text for heading in HEADINGS):
+        print(f"Review the customized Spec Kit Git Flow guidance in {filename}.")
         return None
     return text + ("\n" if text.endswith("\n") else "\n\n" if text else "") + GUIDANCE
 

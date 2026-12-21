@@ -8,6 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY = ".specify/extensions/git-flow/git_flow.py"
+VERBS = ("setup", "publish", "sync", "status", "review")
 
 
 class InstallTests(unittest.TestCase):
@@ -63,8 +64,18 @@ class InstallTests(unittest.TestCase):
         installed = (project / ENTRY).parent
         self.assertFalse((installed / ".git").exists())
         self.assertFalse((installed / "tests").exists())
+        self.assertIn('version: "1.0.0"', (installed / "extension.yml").read_text())
+        self.assertIn(
+            '"version": "1.0.0"', (installed.parent / ".registry").read_text()
+        )
+        for path in ("README.md", "spec_kit_git_flow/github/issues.py"):
+            self.assertTrue((installed / path).is_file(), path)
         skills = project / ".claude/skills"
-        for verb in ("setup", "publish", "sync"):
+        self.assertEqual(
+            sorted(p.name for p in skills.glob("speckit-git-flow-*")),
+            [f"speckit-git-flow-{verb}" for verb in sorted(VERBS)],
+        )
+        for verb in VERBS:
             skill = skills / f"speckit-git-flow-{verb}" / "SKILL.md"
             self.assertTrue(skill.is_file(), skill)
             self.assertIn(f"{ENTRY} {verb}", skill.read_text())

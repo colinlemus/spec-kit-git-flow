@@ -1,9 +1,9 @@
 schema_version: "1.0"
 extension:
   id: git-flow
-  name: Spec Kit GitHub Flow
-  version: "0.4.0"
-  description: Publish Spec Kit tasks from the CLI, without GitHub Actions, as an issue, branch, dependency links and a private Projects card for each open task.
+  name: Spec Kit Git Flow
+  version: "1.0.0"
+  description: Publish Spec Kit tasks as Git branches on any remote and derive their status from Git; optionally mirror them to GitHub issues and a private Projects board.
   category: integration
   effect: read-write
   author: colinlemus
@@ -17,25 +17,32 @@ requires:
     - name: git
       required: true
     - name: gh
-      required: true
+      required: false
 provides:
   commands:
     - name: speckit.git-flow.setup
       file: commands/setup.md
-      description: Add guidance, retire the old workflow and configure a private board.
+      description: Add or update the guidance, migrate 0.x configuration and optionally configure the GitHub host.
     - name: speckit.git-flow.publish
       file: commands/publish.md
       description: Validate the active checklist and prepare its publication PR.
     - name: speckit.git-flow.sync
       file: commands/sync.md
-      description: Sync published tasks and board status from reviewed main.
+      description: Create missing task branches from reviewed main and report every task's status.
+    - name: speckit.git-flow.status
+      file: commands/status.md
+      description: Report every open task's status and blockers from Git, read-only.
+    - name: speckit.git-flow.review
+      file: commands/review.md
+      description: Mark a task branch's pushed tip for Code Review with a Git note.
 hooks:
   after_tasks:
     command: speckit.git-flow.publish
     optional: false
     description: Validate stable task IDs and dependencies and prepare publication.
 tags:
-  - github
-  - projects
-  - issues
+  - git
   - branches
+  - tasks
+  - status
+  - github
