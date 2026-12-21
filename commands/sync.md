@@ -6,11 +6,15 @@ From the consuming repository root, confirm that the reviewed checklist has
 merged to main on the configured remote (`origin` unless
 `.specify/git-flow.json` names another). If authorized, run
 `python3 -B .specify/extensions/git-flow/git_flow.py sync`.
-It fetches main into a private `refs/git-flow/` namespace and reads only the
-reviewed specs and the `github` key of `.specify/git-flow.json` from it, never
-the working tree. It pushes each missing `task/NNN-TXXX` branch with the
+It fetches main into a private `refs/git-flow/` namespace, deepening a shallow
+clone first, and reads only the reviewed specs and the `github` and `statuses`
+keys of `.specify/git-flow.json` from it, never the working tree. It pushes
+each missing `task/NNN-TXXX` branch at the fetched main commit with the
 operator's own Git credentials, never moves or deletes one, and never changes
-the working tree, index, HEAD or local branches. Never print remote URLs,
+the working tree, index, HEAD or local branches. Before creating branches it
+records them as `created task/NNN-TXXX` lines in `refs/notes/git-flow`, pushed
+under a lease, so it needs a Git committer identity (`user.name` and
+`user.email`). Pushes never send tags or submodules. Never print remote URLs,
 reset task branches, or upload local drafts or credentials.
 
 Only when main's `.specify/git-flow.json` has a `github` key does sync also
@@ -18,7 +22,11 @@ update GitHub issues, blockers, `Refs #N` comments and the private board. Then
 only the repository owner can sync, signed in to the GitHub CLI with the
 `project` scope.
 
-Report the synced main commit, each status line, any board warning and any
-failure, including a rejected push. Run one sync at a time. Use a merge commit
-to merge task branches. Merge means Ready for Testing, not Done; check the box
-on main after verification.
+Report the synced main commit, each status line, any `checked on` warning, any
+board warning and any failure, including a rejected push. Run one sync at a
+time. Use a merge commit to merge task branches. Merge means Ready for
+Testing, not Done; check the box on main after verification. Do not check
+boxes on task branches; uncheck any `[X]` that /speckit-implement added before
+merging. A dependent task's branch starts at the spec merge: once its blocker
+is merged, merge main into it. Done is final; a Done task is reopened only by
+unchecking its box on main through review.
