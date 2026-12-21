@@ -196,7 +196,7 @@ With a host configured, sync also:
 - Creates or updates one issue per open task. It finds trusted issues across all states by a hidden marker naming the repository or project, spec and task. It updates only the delimited task section and preserves human notes. Links in the issue point at the configured `main` branch.
 - Adds missing dependency links to open blocker issues. Removing links is a maintainer decision.
 - Adds a missing `Refs #N · Spec Kit task KEY` comment to each open task PR or MR into the configured `main`. Use `Refs #N`, not closing keywords.
-- Closes the open issue of each task checked in `tasks.md` on main, with the comment `Done on main · Spec Kit task KEY`, and moves its card to done.
+- Closes the open issue of each task checked in `tasks.md` on main, with the comment `Done on main · Spec Kit task KEY`, then moves its card to done. The issue closes first, so if the card move fails, the next sync finishes it.
 - Creates no branch for a task whose issue is closed.
 - Sets each card from the task's Git stage, the same evidence as the [Status](#status) table: a closed issue goes to done, and an open non-draft task PR or MR into `main` lifts an earlier stage to review. A merged task branch that was deleted is still Ready for Testing through its merge commit. Cards only move forward by stage, except a card on done whose issue is open, and a card on ready or done whose task Git has moved back to In Progress or Code Review; when stages share a name, a card already on that name stays put. A card a person parks outside the mapping stays there until its issue closes. A board without a status for a configured name fails before any write, naming it.
 
