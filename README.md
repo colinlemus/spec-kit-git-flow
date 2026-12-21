@@ -9,7 +9,7 @@ GitHub is an optional host. When configured, sync also mirrors each open task to
 From a project initialized with Spec Kit CLI 1.0.13 or later:
 
 ```sh
-specify extension add git-flow --from https://github.com/colinlemus/spec-kit-github-flow/archive/refs/tags/v1.1.0.zip
+specify extension add git-flow --from https://github.com/colinlemus/spec-kit-git-flow/archive/refs/tags/v1.1.0.zip
 specify extension list
 ```
 
@@ -154,10 +154,12 @@ The board changes only when sync runs. Git status lines still come from Git, so 
 
 ## Upgrade from 0.x
 
-Install 1.1.0 under its new id with the archive above, then remove the old one and run setup:
+The repository was renamed from `colinlemus/spec-kit-github-flow`; its old archive and commit URLs redirect.
+
+Install 1.1.0 under its new id `git-flow` from the renamed repository, then remove the old `github-flow` extension and run setup:
 
 ```sh
-specify extension add git-flow --from https://github.com/colinlemus/spec-kit-github-flow/archive/refs/tags/v1.1.0.zip
+specify extension add git-flow --from https://github.com/colinlemus/spec-kit-git-flow/archive/refs/tags/v1.1.0.zip
 specify extension remove github-flow
 python3 -B .specify/extensions/git-flow/git_flow.py setup
 ```

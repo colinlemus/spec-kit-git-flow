@@ -7,7 +7,7 @@ extension:
   category: integration
   effect: read-write
   author: colinlemus
-  repository: https://github.com/colinlemus/spec-kit-github-flow
+  repository: https://github.com/colinlemus/spec-kit-git-flow
 requires:
   speckit_version: ">=1.0.13"
   tools:

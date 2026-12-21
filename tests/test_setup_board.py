@@ -24,7 +24,7 @@ def board(**changes):
     return {
         "id": "project",
         "number": 7,
-        "title": "DEMO · Spec Kit GitHub Flow",
+        "title": "DEMO · Spec Kit Git Flow",
         "closed": False,
         "public": False,
         "field": {"options": [{"name": name} for name in STATUSES]},
@@ -64,7 +64,7 @@ class SetupBoardTests(unittest.TestCase):
         self.assertIn("createProjectV2(", create.args[0])
         self.assertEqual(
             create.kwargs,
-            {"owner": "owner", "repo": "repo", "title": "DEMO · Spec Kit GitHub Flow"},
+            {"owner": "owner", "repo": "repo", "title": "DEMO · Spec Kit Git Flow"},
         )
         self.assertIn("updateProjectV2Field(", configure.args[0])
         self.assertEqual(configure.kwargs["field"], "field")
@@ -78,12 +78,32 @@ class SetupBoardTests(unittest.TestCase):
         self.assertEqual(check.kwargs, {"project": "project"})
 
     def test_legacy_title_reuses_existing_board(self):
-        previous = board(title="DEMO Spec Tasks")
-        self.api.side_effect = [projects(previous), {"node": previous}]
-        self.assertEqual(setup_board(self.client), 7)
-        self.assertTrue(
-            all(c.args[0].startswith("query") for c in self.api.call_args_list)
-        )
+        for title in (
+            "DEMO Spec Tasks",
+            "demo spec tasks",
+            "DEMO · Spec Kit GitHub Flow",
+            "demo · spec kit github flow",
+        ):
+            with self.subTest(title=title):
+                self.api.reset_mock()
+                previous = board(title=title)
+                self.api.side_effect = [projects(previous), {"node": previous}]
+                self.assertEqual(setup_board(self.client), 7)
+                self.assertTrue(
+                    all(c.args[0].startswith("query") for c in self.api.call_args_list)
+                )
+
+    def test_legacy_and_new_titles_together_refuse_to_choose(self):
+        for legacy in ("DEMO · Spec Kit GitHub Flow", "DEMO Spec Tasks"):
+            with self.subTest(legacy=legacy):
+                self.api.reset_mock()
+                self.api.side_effect = None
+                self.api.return_value = projects(
+                    board(), board(id="legacy", title=legacy)
+                )
+                with self.assertRaisesRegex(RuntimeError, "refusing to choose"):
+                    setup_board(self.client)
+                self.api.assert_called_once()
 
     def test_existing_matching_board_is_read_only_across_pages(self):
         self.api.side_effect = [

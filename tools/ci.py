@@ -103,7 +103,7 @@ def github(settings, url):
 def wheel():
     """Return verified wheel bytes, downloading once into the user cache."""
     cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-    path = cache / "spec-kit-github-flow" / WHEEL
+    path = cache / "spec-kit-git-flow" / WHEEL
     if path.is_file():
         data = path.read_bytes()
     else:
