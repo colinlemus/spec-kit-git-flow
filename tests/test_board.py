@@ -5,15 +5,16 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 from spec_kit_git_flow.catalog import catalog
-from spec_kit_git_flow.github.board import STATUSES, Board
+from spec_kit_git_flow.github.board import STATUSES, Board, status_options
 from spec_kit_git_flow.github.client import Client
 from spec_kit_git_flow.github.issues import sync
 from spec_kit_git_flow.stages import DEFAULTS
 
 
-def item(issue, option=None):
+def item(issue, option=None, archived=False):
     return {
         "id": f"item-{issue}",
+        "isArchived": archived,
         "content": {"id": issue},
         "fieldValueByName": {"optionId": option} if option else None,
     }
@@ -37,9 +38,10 @@ def page(*nodes, cursor=None, names=STATUSES, **changes):
     return {"user": {"projectV2": project}}
 
 
-def membership(project, option=None):
+def membership(project, option=None, archived=False):
     return {
         "id": f"card-{project}",
+        "isArchived": archived,
         "project": {"id": project},
         "fieldValueByName": {"optionId": option} if option else None,
     }
@@ -96,10 +98,11 @@ class BoardTests(unittest.TestCase):
         board.set_status("101", "Done")
         self.assertEqual(self.api.call_args.kwargs["option"], "4")
 
-    def test_load_remaining_resumes_once_and_disables_membership_queries(self):
+    def test_load_remaining_resumes_once_and_looks_up_only_missing_issues(self):
         self.api.side_effect = [
             page(item("A", "1"), cursor="next"),
             page(item("B", "2")),
+            memberships(issue="C"),
             {"addProjectV2ItemById": {"item": item("C", "0")}},
         ]
         board = Board(self.client, 5, lifecycle=True)
@@ -107,9 +110,10 @@ class BoardTests(unittest.TestCase):
         board.load_remaining()
         for issue in ("A", "B", "C"):
             board.ensure_item(issue, "Backlog")
-        first, second, add = self.api.call_args_list
+        first, second, lookup, add = self.api.call_args_list
         self.assertIsNone(first.kwargs["after"])
         self.assertEqual(second.kwargs["after"], "next")
+        self.assertEqual(lookup.kwargs, {"issue": "C", "after": None})
         self.assertIn("addProjectV2ItemById", add.args[0])
 
     def test_lifecycle_on_10000_cards_reads_only_first_page_and_missing_issue(self):
@@ -135,7 +139,7 @@ class BoardTests(unittest.TestCase):
         board.set_status("9999", "Done")
         self.assertEqual(self.api.call_count, 2)
         self.assertEqual(self.api.call_args.kwargs, {"issue": "9999", "after": None})
-        self.assertIn("includeArchived: false", self.api.call_args.args[0])
+        self.assertIn("includeArchived: true", self.api.call_args.args[0])
 
     def test_lifecycle_paginates_memberships_and_matches_exact_project(self):
         self.api.side_effect = [
@@ -159,7 +163,7 @@ class BoardTests(unittest.TestCase):
 
     def test_lifecycle_adds_only_after_confirming_absence(self):
         for pages in (
-            [page()],
+            [page(), memberships()],
             [page(cursor="more"), memberships(cursor="next"), memberships()],
         ):
             with self.subTest(reads=len(pages)):
@@ -205,6 +209,7 @@ class BoardTests(unittest.TestCase):
     def test_add_then_update_only_once(self):
         self.api.side_effect = [
             page(),
+            memberships(),
             {"addProjectV2ItemById": {"item": item("I")}},
             updated("I"),
         ]
@@ -212,7 +217,7 @@ class BoardTests(unittest.TestCase):
         board.ensure_item("I", "Backlog")
         board.ensure_item("I", "Backlog")
         board.set_status("I", "Backlog")
-        _, add, update = self.api.call_args_list
+        _, _, add, update = self.api.call_args_list
         self.assertIn("addProjectV2ItemById", add.args[0])
         self.assertEqual(add.kwargs, {"project": "project", "content": "I"})
         self.assertIn("updateProjectV2ItemFieldValue", update.args[0])
@@ -230,6 +235,7 @@ class BoardTests(unittest.TestCase):
         self.api.side_effect = [
             page(item("A")),
             updated("A"),
+            memberships(issue="B"),
             {"addProjectV2ItemById": {"item": item("B", "2")}},
         ]
         board = Board(self.client, 5)
@@ -237,7 +243,7 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(self.api.call_args.kwargs["option"], "1")
         board.ensure_item("B", "Backlog")
         board.set_status("B", "Code Review")
-        self.assertEqual(self.api.call_count, 3)
+        self.assertEqual(self.api.call_count, 4)
 
     def test_replaces_automation_default_outside_the_workflow(self):
         data = page()
@@ -245,6 +251,7 @@ class BoardTests(unittest.TestCase):
         options.append({"id": "other", "name": "Todo"})
         self.api.side_effect = [
             data,
+            memberships(),
             {"addProjectV2ItemById": {"item": item("I", "other")}},
             updated("I"),
         ]
@@ -254,6 +261,7 @@ class BoardTests(unittest.TestCase):
     def test_retry_after_failed_update_does_not_add_again(self):
         self.api.side_effect = [
             page(),
+            memberships(),
             {"addProjectV2ItemById": {"item": item("I")}},
             RuntimeError("unavailable"),
             updated("I"),
@@ -276,6 +284,103 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(board.status("I3"), "")
         self.assertIsNone(board.status("I4"))
         client.graphql.assert_not_called()
+
+    def test_cards_parked_outside_the_mapping_stay_until_moved(self):
+        data = page(item("I", "blocked"), item("J", "0"), item("K"))
+        options = data["user"]["projectV2"]["field"]["options"]
+        options.append({"id": "blocked", "name": "Blocked"})
+        self.api.side_effect = [data, updated("I")]
+        board = Board(self.client, 5)
+        board.ensure_item("I", "Backlog")
+        self.api.assert_called_once()
+        self.assertEqual(board.status("I"), "Blocked")
+        self.assertEqual(
+            [board.held(i) for i in ("I", "J", "K", "missing")],
+            [True, False, False, False],
+        )
+        board.set_status("I", "Done")
+        self.assertEqual(self.api.call_args.kwargs["option"], "4")
+        self.assertEqual(board.status("I"), "Done")
+        self.assertFalse(board.held("I"))
+
+    def test_archived_cards_are_never_added_again_or_moved(self):
+        for lifecycle, responses in (
+            (True, [page(item("I", "1", archived=True), cursor="more")]),
+            (
+                True,
+                [
+                    page(cursor="more"),
+                    memberships(membership("project", "2", archived=True)),
+                ],
+            ),
+            (False, [page(), memberships(membership("project", archived=True))]),
+            (
+                False,
+                [
+                    page(),
+                    memberships(),
+                    {"addProjectV2ItemById": {"item": item("I", archived=True)}},
+                ],
+            ),
+        ):
+            with self.subTest(lifecycle=lifecycle, responses=responses):
+                self.api.reset_mock()
+                self.api.side_effect = responses
+                board = Board(self.client, 5, lifecycle=lifecycle)
+                board.ensure_item("I", "Backlog")
+                board.set_status("I", "Done")
+                self.assertIsNone(board.status("I"))
+                self.assertTrue(board.held("I"))
+                self.assertEqual(self.api.call_count, len(responses))
+                for call in self.api.call_args_list:
+                    self.assertNotIn("updateProjectV2ItemFieldValue", call.args[0])
+                    if "projectItems" in call.args[0]:
+                        self.assertIn("includeArchived: true", call.args[0])
+
+    def test_unreadable_archive_flag_stops_before_writes(self):
+        for responses in (
+            [page({**item("I", "0"), "isArchived": None})],
+            [
+                page(cursor="more"),
+                memberships({**membership("project", "0"), "isArchived": "no"}),
+            ],
+            [page(), memberships(), {"addProjectV2ItemById": {"item": {"id": "x"}}}],
+        ):
+            with self.subTest(responses=responses):
+                self.api.reset_mock()
+                self.api.side_effect = responses
+                with self.assertRaisesRegex(RuntimeError, "archived"):
+                    Board(self.client, 5, lifecycle=True).set_status("I", "Done")
+                for call in self.api.call_args_list:
+                    self.assertNotIn("updateProjectV2ItemFieldValue", call.args[0])
+
+    def test_duplicate_option_names_are_refused_before_any_write(self):
+        for extra in ("Done", "done", "DONE"):
+            for lifecycle in (False, True):
+                with self.subTest(extra=extra, lifecycle=lifecycle):
+                    self.api.reset_mock()
+                    self.api.side_effect = None
+                    self.api.return_value = page(
+                        item("I"), names=(*STATUSES, extra), cursor="more"
+                    )
+                    with self.assertRaisesRegex(
+                        RuntimeError, "duplicate options: Done;"
+                    ):
+                        Board(self.client, 5, lifecycle=lifecycle).ensure_item(
+                            "I", "Backlog"
+                        )
+                    self.api.assert_called_once()
+        self.api.return_value = {
+            "user": {
+                "projectV2": {
+                    "public": False,
+                    "closed": False,
+                    "field": {"options": [{"name": "Todo"}, {"name": "todo"}]},
+                }
+            }
+        }
+        with self.assertRaisesRegex(RuntimeError, "duplicate options: Todo;"):
+            status_options(self.client, 5)
 
     def test_invalid_arguments_do_not_mutate(self):
         with self.assertRaises(ValueError):

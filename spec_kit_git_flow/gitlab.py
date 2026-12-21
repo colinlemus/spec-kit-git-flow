@@ -26,22 +26,22 @@ class _Unavailable(Exception):
 def project(url):
     """Return (glab hostname, project path) for a GitLab remote URL.
 
-    SSH forms (git@host:path, ssh://user@host[:port]/path) give the bare host,
-    since an SSH port is not the API's. HTTP(S) forms keep host:port, where the
-    API is served. Credentials, other schemes, local paths and paths with fewer
-    than two segments raise ValueError without echoing the URL.
+    The hostname is always bare: glab keys its logins by host name and keeps
+    a non-default API port in that host's api_host setting. Credentials, other
+    schemes, local paths and paths with fewer than two segments raise
+    ValueError without echoing the URL.
     """
     if "://" in url:
         try:
             parts = urlsplit(url)
-            port = parts.port
+            if parts.port == 0:
+                raise ValueError(_INVALID)
         except ValueError:
             raise ValueError(_INVALID) from None
         host = parts.hostname or ""
         if parts.scheme in ("http", "https"):
             if "@" in parts.netloc:
                 raise ValueError(_INVALID)
-            host = f"{host}:{port}" if port else host
         elif parts.scheme != "ssh" or parts.password is not None:
             raise ValueError(_INVALID)
         if parts.query or parts.fragment or "#" in url:
@@ -52,11 +52,10 @@ def project(url):
         if not match:
             raise ValueError(_INVALID)
         host, path = match[1], match[2]
-    name = host.rsplit(":", 1)[0]
     segments = path.strip("/").removesuffix(".git").split("/")
     if (
-        not _HOST.fullmatch(name)
-        or ".." in name
+        not _HOST.fullmatch(host)
+        or ".." in host
         or len(segments) < 2
         or any(not _SEGMENT.fullmatch(s) or s in (".", "..") for s in segments)
     ):

@@ -87,6 +87,29 @@ class ImportStatusesTests(unittest.TestCase):
         self.assertFalse(result)
         self.assertFalse(self.config.exists())
         self.assertIn("default statuses", out)
+        self.assertNotIn("no other workflow", out)
+        self.assertIn("board X column", out)
+        self.assertIn("60 characters", out)
+        self.assertNotIn("x" * 50, out)
+
+    def test_invisible_characters_are_named_by_code_point(self):
+        for char in ("\x1b", "\u2028", "\u200b"):
+            shown = f"U+{ord(char):04X}"
+            name = f"Do{char}ing"
+            with self.subTest(shown=shown):
+                result, out = self.run_import(["Todo", name, "Done"])
+                self.assertFalse(result)
+                self.assertFalse(self.config.exists())
+                self.assertIn(shown, out)
+                self.assertNotIn(char, out)
+                self.assertIn("default statuses", out)
+
+    def test_names_are_described_safely(self):
+        self.assertEqual(git_flow._shown("Doing"), '"Doing"')
+        self.assertEqual(git_flow._shown("A\x00B\u00a0C"), '"A<U+0000>B<U+00A0>C"')
+        long = git_flow._shown("z" * 200)
+        self.assertLess(len(long), 80)
+        self.assertIn("200 characters", long)
 
 
 if __name__ == "__main__":

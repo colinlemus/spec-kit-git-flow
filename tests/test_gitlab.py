@@ -41,7 +41,8 @@ class ProjectTests(unittest.TestCase):
             ("ssh://git@git.corp:2222/a/b/c.git", ("git.corp", "a/b/c")),
             ("https://gitlab.com/group/sub/proj", ("gitlab.com", "group/sub/proj")),
             ("https://gitlab.com/group/proj.git/", ("gitlab.com", "group/proj")),
-            ("https://git.corp:8443/a/b.git", ("git.corp:8443", "a/b")),
+            ("https://git.corp:8443/a/b.git", ("git.corp", "a/b")),
+            ("https://gitlab.com:443/group/proj", ("gitlab.com", "group/proj")),
             ("http://git.corp/a/b", ("git.corp", "a/b")),
             ("https://code.example.org/team/app", ("code.example.org", "team/app")),
         ):
@@ -184,7 +185,7 @@ class ColumnsTests(unittest.TestCase):
                 "glab",
                 "api",
                 "--hostname",
-                "git.corp:8443",
+                "git.corp",
                 f"projects/{ENCODED}/boards?per_page=100",
             ],
         )
@@ -318,6 +319,7 @@ class SetupTests(unittest.TestCase):
         out += self.cli("--gitlab")
         self.assertEqual(self.config.read_bytes(), before)
         self.assertIn("already set", out)
+        self.assertEqual(len(self.glab), 1)
         for secret in (REMOTE, "group/sub", ENCODED, "glpat"):
             self.assertNotIn(secret, out)
 
@@ -329,6 +331,56 @@ class SetupTests(unittest.TestCase):
         self.assertTrue((self.root / "AGENTS.md").exists())
         self.assertNotIn(REMOTE, out)
         self.assertNotIn("glpat", out)
+
+    def test_set_statuses_never_contact_gitlab(self):
+        for text in ('{"statuses": {}}', '{"statuses": {"progress": "Doing"}}'):
+            with self.subTest(text=text):
+                self.config.write_text(text, encoding="utf-8")
+                out = self.cli("--gitlab")
+                self.assertEqual(self.glab, [])
+                self.assertIn("already set", out)
+                self.assertEqual(self.config.read_text(encoding="utf-8"), text)
+
+    def test_a_configured_github_board_must_have_the_mapped_names(self):
+        text = '{"github": {"project": 5}}'
+        self.config.write_text(text, encoding="utf-8")
+        client = object()
+        missing = RuntimeError("Missing project Status options: Todo, Doing")
+        with (
+            patch("git_flow.github_client", return_value=client) as owner,
+            patch("git_flow.Board", side_effect=missing) as board,
+            self.assertRaises(SystemExit) as caught,
+        ):
+            self.cli("--gitlab")
+        self.assertEqual(caught.exception.code, 1)
+        self.assertIn(
+            "Missing project Status options: Todo, Doing", self.err.getvalue()
+        )
+        self.assertNotIn("usage:", self.err.getvalue())
+        self.assertEqual(self.config.read_text(encoding="utf-8"), text)
+        owner.assert_called_once_with(REMOTE)
+        mapped = {
+            "backlog": "Todo",
+            "progress": "Doing",
+            "review": "Doing",
+            "ready": "QA",
+            "done": "Closed",
+        }
+        board.assert_called_once_with(client, 5, lifecycle=True, statuses=mapped)
+        with (
+            patch("git_flow.github_client", return_value=client),
+            patch("git_flow.Board") as board,
+        ):
+            self.cli("--gitlab")
+        self.assertEqual(
+            json.loads(self.config.read_text(encoding="utf-8")),
+            {"github": {"project": 5}, "statuses": mapped},
+        )
+
+    def test_without_a_github_board_gitlab_import_never_contacts_github(self):
+        with patch("git_flow.github_client", side_effect=AssertionError("GitHub")):
+            self.cli("--gitlab")
+        self.assertIn("statuses", json.loads(self.config.read_text(encoding="utf-8")))
 
     def test_plain_setup_does_not_call_glab(self):
         self.cli()
