@@ -1,7 +1,10 @@
+import argparse
+import io
 import json
 import os
 import subprocess
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
@@ -38,7 +41,10 @@ class ExtensionTests(unittest.TestCase):
     def test_cli_targets_the_configured_remote(self, url, sync, configure):
         url.return_value = "git@github.com:demo/sample.git"
         self.config.write_text('{"remote": "upstream"}')
-        with patch("git_flow.Path.cwd", return_value=self.root):
+        with (
+            patch("git_flow.Path.cwd", return_value=self.root),
+            patch.object(flow.Client, "login", return_value="Demo"),
+        ):
             for args in (["setup"], ["publish"]):
                 with patch("sys.argv", ["git_flow.py", *args]):
                     flow.main()
@@ -51,6 +57,99 @@ class ExtensionTests(unittest.TestCase):
         sync.assert_called_once_with(self.root)
         url.assert_called_once()
         self.assertEqual(url.call_args.args[0].remote, "upstream")
+
+    def main(self, *argv):
+        stderr = io.StringIO()
+        with (
+            patch("git_flow.Path.cwd", return_value=self.root),
+            patch("sys.argv", ["git_flow.py", *argv]),
+            redirect_stderr(stderr),
+            self.assertRaises(SystemExit) as caught,
+        ):
+            flow.main()
+        return caught.exception.code, stderr.getvalue()
+
+    @patch("git_flow.configure")
+    @patch.object(Git, "url", autospec=True)
+    def test_setup_github_checks_the_owner_before_any_write(self, url, configure):
+        url.return_value = "git@github.com:demo/sample.git"
+        before = self.agents.read_text()
+        with (
+            patch.object(flow.Client, "login", return_value="intruder") as login,
+            patch.object(flow.Client, "rest") as rest,
+        ):
+            code, stderr = self.main("setup", "--github")
+        self.assertEqual(code, 1)
+        self.assertIn("owner (demo)", stderr)
+        self.assertIn("intruder", stderr)
+        login.assert_called_once_with()
+        rest.assert_not_called()
+        configure.assert_not_called()
+        self.assertEqual(self.agents.read_text(), before)
+        self.assertFalse(self.config.exists())
+
+    def test_runtime_errors_print_one_line_without_usage(self):
+        code, stderr = self.main("review", "bogus")
+        self.assertEqual(code, 1)
+        self.assertEqual(stderr, "error: Expected a task key like 001:T001\n")
+        code, stderr = self.main("review")
+        self.assertEqual(code, 2)
+        self.assertIn("usage:", stderr)
+
+    def test_every_command_and_option_has_help(self):
+        parser = flow.parser()
+        self.assertTrue(parser.description)
+        commands = next(
+            a for a in parser._actions if isinstance(a, argparse._SubParsersAction)
+        )
+        helped = {a.dest: a.help for a in commands._choices_actions}
+        self.assertEqual(set(helped), {"setup", "publish", "sync", "status", "review"})
+        options = set()
+        for name, command in commands.choices.items():
+            self.assertTrue(helped[name], name)
+            for action in command._actions:
+                if not isinstance(action, argparse._HelpAction):
+                    self.assertTrue(action.help, f"{name} {action.dest}")
+                    options.add(action.dest)
+        self.assertEqual(options, {"github", "gitlab", "project", "json", "key"})
+
+    def test_review_before_pushing_says_to_push_first(self):
+        git = Mock(main="main", remote="origin")
+        git.task_branches.return_value = {"task/001-T001": "a" * 40}
+        git.ahead.return_value = False
+        tasks = [Mock(key="001:T001", done=False)]
+        with self.assertRaisesRegex(
+            ValueError, "no commits that are not on main.*push your task branch first"
+        ):
+            flow._reviewable(git, tasks, "b" * 40, "001:T001")
+
+    def test_publish_accepts_a_feature_path_through_a_symlink(self):
+        link = Path(self.enterContext(TemporaryDirectory())) / "link"
+        link.symlink_to(self.root)
+        with (
+            patch.dict(
+                os.environ, {"SPECIFY_FEATURE_DIRECTORY": str(link / "specs/001-demo")}
+            ),
+            patch("builtins.print") as output,
+        ):
+            flow.publish(self.root)
+        self.assertIn("task/001-T001", str(output.call_args_list))
+        (self.root / "specs/003-linked").symlink_to(self.feature)
+        outside = self.root / "outside"
+        outside.mkdir()
+        for location in (
+            str(link / "specs/003-linked"),
+            "specs/003-linked",
+            str(link / "outside"),
+            str(link / "specs/../outside"),
+            str(link / "specs/001-demo/.."),
+        ):
+            with (
+                self.subTest(location=location),
+                patch.dict(os.environ, {"SPECIFY_FEATURE_DIRECTORY": location}),
+                self.assertRaises(ValueError),
+            ):
+                flow.publish(self.root)
 
     def test_setup_moves_the_legacy_project_into_git_flow_json(self):
         self.config.write_text('{"remote": "upstream", "main": "trunk"}\n')
@@ -635,8 +734,11 @@ class ProjectStatusesTests(unittest.TestCase):
                     flow.main()
             setup.assert_not_called()
             configure.assert_not_called()
-            with patch(
-                "sys.argv", ["git_flow.py", "setup", "--github", "--project", "5"]
+            with (
+                patch(
+                    "sys.argv", ["git_flow.py", "setup", "--github", "--project", "5"]
+                ),
+                patch.object(flow.Client, "login", return_value="demo"),
             ):
                 flow.main()
         self.assertEqual(configure.call_args.kwargs, {"project": 5})
