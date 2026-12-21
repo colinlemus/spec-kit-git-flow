@@ -9,14 +9,14 @@ GitHub and GitLab are optional hosts on top of that Git core, and they behave th
 From a project initialized with Spec Kit CLI 1.0.13 or later:
 
 ```sh
-specify extension add git-flow --from https://github.com/colinlemus/spec-kit-git-flow/archive/refs/tags/v1.3.0.zip
+specify extension add git-flow --from https://github.com/colinlemus/spec-kit-git-flow/archive/refs/tags/v1.3.1.zip
 specify extension list
 ```
 
-Review it and confirm the CLI trust prompt. This is a third-party extension, not Spec Kit's built-in `git` or `github` extension. To install from another host or mirror, clone tag `v1.3.0` and install the checkout:
+Review it and confirm the CLI trust prompt. This is a third-party extension, not Spec Kit's built-in `git` or `github` extension. To install from another host or mirror, clone tag `v1.3.1` and install the checkout:
 
 ```sh
-git clone --branch v1.3.0 --depth 1 <mirror-url> spec-kit-git-flow
+git clone --branch v1.3.1 --depth 1 <mirror-url> spec-kit-git-flow
 specify extension add --dev ./spec-kit-git-flow
 ```
 
@@ -235,7 +235,7 @@ Setup and sync call `glab api --hostname` with the remote's bare host name, with
 Reinstall over the existing extension, then run setup:
 
 ```sh
-specify extension add git-flow --from https://github.com/colinlemus/spec-kit-git-flow/archive/refs/tags/v1.3.0.zip --force
+specify extension add git-flow --from https://github.com/colinlemus/spec-kit-git-flow/archive/refs/tags/v1.3.1.zip --force
 python3 -B .specify/extensions/git-flow/git_flow.py setup
 ```
 
@@ -253,10 +253,10 @@ From 1.0 or 1.1, existing `statuses` keys are kept; the 1.2.0 mapping rules appl
 
 The repository was renamed from `colinlemus/spec-kit-github-flow`; its old archive and commit URLs redirect.
 
-Install 1.3.0 under its new id `git-flow` from the renamed repository, then remove the old `github-flow` extension and run setup:
+Install 1.3.1 under its new id `git-flow` from the renamed repository, then remove the old `github-flow` extension and run setup:
 
 ```sh
-specify extension add git-flow --from https://github.com/colinlemus/spec-kit-git-flow/archive/refs/tags/v1.3.0.zip
+specify extension add git-flow --from https://github.com/colinlemus/spec-kit-git-flow/archive/refs/tags/v1.3.1.zip
 specify extension remove github-flow
 python3 -B .specify/extensions/git-flow/git_flow.py setup
 ```
