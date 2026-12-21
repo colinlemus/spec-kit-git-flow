@@ -5,9 +5,10 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 from spec_kit_git_flow.catalog import catalog
-from spec_kit_git_flow.github.board import Board
+from spec_kit_git_flow.github.board import STATUSES, Board
 from spec_kit_git_flow.github.client import Client
 from spec_kit_git_flow.github.issues import sync
+from spec_kit_git_flow.stages import DEFAULTS
 
 
 def item(issue, option=None):
@@ -18,8 +19,7 @@ def item(issue, option=None):
     }
 
 
-def page(*nodes, cursor=None, **changes):
-    names = ["Backlog", "In Progress", "Code Review", "Ready for Testing", "Done"]
+def page(*nodes, cursor=None, names=STATUSES, **changes):
     project = {
         "id": "project",
         "public": False,
@@ -287,6 +287,45 @@ class BoardTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             board.ensure_item("I", "Unknown")
         self.api.assert_called_once()
+
+
+class NamedBoardTests(unittest.TestCase):
+    def setUp(self):
+        self.client = Mock(owner="owner")
+        self.api = self.client.graphql
+
+    def test_defaults_keep_the_released_option_names(self):
+        self.assertEqual(
+            STATUSES,
+            ("Backlog", "In Progress", "Code Review", "Ready for Testing", "Done"),
+        )
+
+    def test_resolves_configured_and_shared_names(self):
+        statuses = dict(DEFAULTS, progress="Doing", review="Doing", ready="QA")
+        names = ("Backlog", "Doing", "QA", "Done", "Code Review")
+        self.api.side_effect = [page(item("I", "1"), names=names), updated("I")]
+        board = Board(self.client, 5, statuses=statuses)
+        self.assertEqual(board.status("I"), "Doing")
+        board.set_status("I", "Doing")
+        board.set_status("I", "QA")
+        self.assertEqual(self.api.call_count, 2)
+        self.assertEqual(self.api.call_args.kwargs["option"], "2")
+        with self.assertRaisesRegex(ValueError, "Unknown project status"):
+            board.set_status("I", "Code Review")
+        self.assertEqual(self.api.call_count, 2)
+
+    def test_missing_configured_options_fail_before_any_write(self):
+        statuses = dict(DEFAULTS, review="In Review", ready="QA")
+        for lifecycle in (False, True):
+            with self.subTest(lifecycle=lifecycle):
+                self.api.reset_mock()
+                self.api.side_effect = [page(cursor="next"), page()]
+                with self.assertRaisesRegex(
+                    RuntimeError, "Missing project Status options: In Review, QA$"
+                ):
+                    Board(self.client, 5, lifecycle=lifecycle, statuses=statuses)
+                self.api.assert_called_once()
+                self.assertTrue(self.api.call_args.args[0].startswith("query"))
 
 
 class BoardSyncTests(unittest.TestCase):
