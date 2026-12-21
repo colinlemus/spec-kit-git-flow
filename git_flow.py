@@ -11,10 +11,11 @@ from dataclasses import asdict
 from pathlib import Path
 
 from spec_kit_git_flow.catalog import branch, catalog, validate
-from spec_kit_git_flow.config import load, parse
+from spec_kit_git_flow.config import PATH, load, parse
 from spec_kit_git_flow.git import Git
 from spec_kit_git_flow.github.board import Board
 from spec_kit_git_flow.github.client import Client
+from spec_kit_git_flow.github.issues import issues
 from spec_kit_git_flow.github.issues import sync as flow_sync
 from spec_kit_git_flow.github.setup_board import setup_board
 from spec_kit_git_flow.state import DONE, READY, derive, line, summary
@@ -30,7 +31,7 @@ RELEASED_WORKFLOWS = {
     "006-inactive-board-reads": "7063382788e368d93d7fdb449a23a318e517f881d89c38987c4b78ca1341aa29",
 }
 WORKFLOW = ".github/workflows/speckit.yml"
-CONFIG = ".specify/github-flow.json"
+LEGACY = ".specify/github-flow.json"
 VARIABLE = "SPECKIT_PROJECT_NUMBER"
 GUIDANCE = """## Spec Kit GitHub Flow
 
@@ -81,7 +82,45 @@ def _guidance(text, filename):
     return text + ("\n" if text.endswith("\n") else "\n\n" if text else "") + GUIDANCE
 
 
+def _linked(root, filename):
+    target = root / filename
+    if target.resolve() != target or target.is_symlink():
+        raise ValueError(f"Refusing linked setup path: {filename}")
+    return target
+
+
+def _legacy_project(root):
+    """Return the project setup moves out of the legacy file, or None."""
+    legacy = _linked(root, LEGACY)
+    if not legacy.exists():
+        return None
+    number = project_number(legacy.read_text(encoding="utf-8"))
+    _linked(root, PATH)
+    current = load(root).github
+    if current not in (None, number):
+        raise ValueError(
+            f"{LEGACY} names project {number} but {PATH} names project {current}; "
+            "keep the right one and delete the other"
+        )
+    return number
+
+
+def write_github(root, number):
+    """Merge the github key into git-flow.json, keeping every other key."""
+    path = _linked(root, PATH)
+    old = path.read_text(encoding="utf-8") if path.exists() else "{}"
+    parse(old)
+    data = json.loads(old)
+    data["github"] = {"project": number}
+    text = json.dumps(data, indent=2) + "\n"
+    parse(text)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    print("Updated", PATH)
+
+
 def setup(root):
+    moved = _legacy_project(root)
     remove = None
     changes = {}
     for filename in (WORKFLOW, "AGENTS.md", ".specify/memory/constitution.md"):
@@ -114,6 +153,11 @@ def setup(root):
         with target.open("w" if target.exists() else "x", encoding="utf-8") as f:
             f.write(text)
         print("Updated", target.relative_to(root))
+    if moved is not None:
+        if load(root).github is None:
+            write_github(root, moved)
+        (root / LEGACY).unlink()
+        print(f"Moved project {moved} from {LEGACY} to {PATH}; review and commit both.")
     print("Review the setup changes before merging.")
 
 
@@ -142,8 +186,8 @@ def publish(root):
     for task in active:
         blockers = ", ".join(task.dependencies) or "none"
         print(f"{task.key} → {branch(task.key)}; dependencies: {blockers}")
-    if not (root / CONFIG).is_file():
-        print(f"No {CONFIG}: sync will skip the board until setup --github runs.")
+    if load(root).github is None and not (root / LEGACY).is_file():
+        print(f"No github key in {PATH}: sync will create task branches with Git only.")
     print("Preview only. Merge spec.md and tasks.md by PR to main, then run sync.")
 
 
@@ -151,20 +195,21 @@ def repository(url):
     match = GITHUB.fullmatch(url)
     if not match:
         raise ValueError(
-            "Expected a GitHub.com SSH or HTTPS origin without credentials"
+            "Expected a GitHub.com SSH or HTTPS remote without credentials "
+            "for the github host"
         )
     return Client(match[1]).repo
 
 
 def project_number(text):
-    """Parse the committed board configuration."""
+    """Parse the legacy board configuration."""
     try:
         config = json.loads(text)
     except ValueError:
         config = None
     number = config.get("project") if isinstance(config, dict) else None
     if type(number) is not int or number < 1:
-        raise ValueError(f'Expected {{"project": N}} with a positive N in {CONFIG}')
+        raise ValueError(f'Expected {{"project": N}} with a positive N in {LEGACY}')
     return number
 
 
@@ -181,12 +226,9 @@ def _variable(client):
 
 
 def configure(client, root):
-    config = root / CONFIG
-    if config.is_symlink():
-        raise ValueError(f"Refusing linked setup path: {CONFIG}")
-    number = (
-        project_number(config.read_text(encoding="utf-8")) if config.exists() else None
-    )
+    _linked(root, PATH)
+    number = load(root).github
+    configured = number is not None
     migrated = False
     if number is None:
         value = _variable(client)
@@ -200,45 +242,32 @@ def configure(client, root):
         Board(client, number, lifecycle=True)
     else:
         number = setup_board(client)
-    if not config.exists():
-        config.parent.mkdir(parents=True, exist_ok=True)
-        config.write_text(json.dumps({"project": number}) + "\n", encoding="utf-8")
-        print("Updated", CONFIG)
+    if not configured:
+        write_github(root, number)
     if not any(
         row["name"].lower() == "speckit" for row in client.pages("/labels?per_page=100")
     ):
         client.rest("POST", "/labels", {"name": "speckit", "color": "1864AB"})
     print(f"Private project: https://github.com/users/{client.owner}/projects/{number}")
-    print(f"Review and commit {CONFIG}; sync reads it from main.")
+    print(f"Review and commit {PATH}; sync reads it from main.")
     if migrated:
         print(
-            f"Copied {VARIABLE} into {CONFIG}. After it merges you can delete the "
+            f"Copied {VARIABLE} into {PATH}. After it merges you can delete the "
             f"{VARIABLE} variable and SPECKIT_PROJECT_TOKEN secret and disable Actions."
         )
 
 
-def run_sync(client, specs, number):
-    tasks = catalog(specs)
-    validate(tasks)
-    board = None
-    if number is None:
-        print(f"Warning: no {CONFIG} on main; skipping board updates.")
-    else:
-        board = Board(client, number, lifecycle=True)
-    flow_sync(client, board, tasks)
-
-
-def missing_branches(tasks, branches, merged=frozenset()):
-    """Return the open, unmerged tasks whose branch is not on the remote."""
+def missing_branches(tasks, branches, exclude=()):
+    """Return the open tasks whose branch is not on the remote."""
     return [
         t
         for t in tasks
-        if not t.done and t.key not in merged and branch(t.key) not in branches
+        if not t.done and t.key not in exclude and branch(t.key) not in branches
     ]
 
 
-def publish_branches(git, tasks, sha, merged=frozenset()):
-    missing = missing_branches(tasks, git.task_branches(), merged)
+def publish_branches(git, tasks, sha, exclude=()):
+    missing = missing_branches(tasks, git.task_branches(), exclude)
     for task in missing:
         git.push_branch(branch(task.key), sha)
         print(f"{task.key} → {branch(task.key)}", flush=True)
@@ -246,11 +275,8 @@ def publish_branches(git, tasks, sha, merged=frozenset()):
 
 
 def github_client(url):
-    """Return a client for a GitHub.com remote, or None for any other host."""
-    match = GITHUB.fullmatch(url)
-    if not match:
-        return None
-    client = Client(match[1])
+    """Return the owner's client for the GitHub.com remote."""
+    client = Client(repository(url))
     login = client.login()
     if login.lower() != client.owner.lower():
         raise ValueError(
@@ -259,25 +285,40 @@ def github_client(url):
     return client
 
 
+def github_project(git, sha, number):
+    """Return main's github project, falling back to the legacy file."""
+    if number is not None:
+        return number
+    legacy = git.show(sha, LEGACY)
+    if legacy is None:
+        return None
+    number = project_number(legacy)
+    print(f"Warning: {LEGACY} is deprecated; run setup to move it into {PATH}.")
+    return number
+
+
 def sync(root):
     settings = load(root)
     git = Git(root, settings.remote, settings.main)
-    client = github_client(git.url())
     with git.snapshot() as (specs, text, sha):
-        if text is not None:
-            parse(text)
+        number = parse(text).github if text is not None else None
         tasks = catalog(specs)
         validate(tasks)
-        number = None
-        if client is not None:
-            config = git.show(sha, CONFIG)
-            number = project_number(config) if config is not None else None
+        number = github_project(git, sha, number)
+        client = board = known = None
+        closed = set()
+        if number is not None:
+            client = github_client(git.url())
+            board = Board(client, number, lifecycle=True)
+            known = issues(client)
+            closed = {key for key, issue in known.items() if issue["state"] == "closed"}
         print(f"Syncing {settings.remote}/{settings.main} at {sha[:12]}")
         rows = derive(git, tasks, sha)
-        publish_branches(git, tasks, sha, {r.key for r in rows if r.status == READY})
+        merged = {row.key for row in rows if row.status == READY}
+        publish_branches(git, tasks, sha, closed | merged)
         print_status(rows)
         if client is not None:
-            run_sync(client, specs, number)
+            flow_sync(client, board, tasks, known)
 
 
 def print_status(rows):
@@ -361,20 +402,10 @@ def main():
         if args.command == "review":
             review(root, args.key)
             return
-        if args.command == "setup":
-            setup(root)
-            if not args.github:
-                return
-        result = subprocess.run(
-            ["git", "remote", "get-url", "origin"],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        if result.returncode:
-            raise ValueError("A GitHub origin is required")
-        configure(Client(repository(result.stdout.strip())), root)
+        setup(root)
+        if args.github:
+            url = Git(root, load(root).remote).url()
+            configure(Client(repository(url)), root)
     except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
         parser.error(str(e))
 
