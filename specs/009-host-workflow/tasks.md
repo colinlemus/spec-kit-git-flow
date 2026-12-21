@@ -1,0 +1,10 @@
+# Tasks: Adopt the host's existing workflow statuses (1.1.0)
+
+Start each task with failing offline tests and follow the constitution for
+review and closure. T001 and T002, then T003 and T004, may run in parallel.
+
+- [ ] T001 [US1] Separate stages from names: parse and validate the statuses key in spec_kit_git_flow/config.py, derive stages in spec_kit_git_flow/state.py and print configured names in status, sync and the summary with a stage field in status --json; read statuses from main; make the GitHub board and reconcile use mapped names with stage-based forward-only moves and shared names. Cover defaults unchanged, partial maps, shared names and missing board options in tests/test_state.py, tests/test_git.py and tests/test_board.py.
+- [ ] T002 [US2] Add map_statuses(columns) in spec_kit_git_flow/workflow.py: synonym matching, order fallback for backlog and done, nearest-earlier fill, None for unusable input. Cover common GitHub, GitLab, Jira-like and odd boards in tests/test_workflow.py.
+- [ ] T003 [US3] Import GitHub Projects statuses once in setup --github and adopt an existing private project with --project N; write statuses only when absent and not the defaults; verify boards against mapped names in spec_kit_git_flow/github/setup_board.py and board.py. Cover adopt, import, defaults, existing key and public or foreign projects in tests/test_extension.py and tests/test_setup_board.py (depends on T001, T002).
+- [ ] T004 [US4] Import GitLab board statuses once in setup --gitlab via glab api in spec_kit_git_flow/gitlab.py: project from the configured remote (SSH, HTTPS, self-hosted), first board's label lists in order plus Closed, workflow:: scoped labels fallback; keep defaults when glab, auth, project or board is missing. Cover them with mocked subprocess in tests/test_gitlab.py (depends on T001, T002).
+- [ ] T005 Document and release 1.1.0: README.md statuses section and setup --github --project and --gitlab, commands/setup.md and status.md, extension.yml 1.1.0; cover the installed version in tests/test_install.py (depends on T003, T004).
