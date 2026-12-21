@@ -84,9 +84,9 @@ def update(client, issue, task, section):
         client.rest("PATCH", f"/issues/{issue['number']}", changes)
 
 
-def sync(client, board, tasks):
+def sync(client, board, tasks, known=None):
     validate(tasks)
-    known = issues(client)
+    known = issues(client) if known is None else known
     active = [
         task
         for task in tasks

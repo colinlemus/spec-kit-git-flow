@@ -4,9 +4,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from git_flow import run_sync
+from spec_kit_git_flow.catalog import catalog
 from spec_kit_git_flow.github.board import Board
 from spec_kit_git_flow.github.client import Client
+from spec_kit_git_flow.github.issues import sync
 
 
 def item(issue, option=None):
@@ -320,7 +321,8 @@ class BoardSyncTests(unittest.TestCase):
         )
 
     def main(self):
-        run_sync(Client("demo/tools"), self.specs, 5)
+        client = Client("demo/tools")
+        sync(client, Board(client, 5, lifecycle=True), catalog(self.specs))
 
     def api(self, client, method, endpoint, data=None, *, write=False, **kwargs):
         self.assertIsNone(client._token)
