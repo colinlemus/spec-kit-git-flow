@@ -1,0 +1,140 @@
+"""Read a GitLab project's board workflow once through the operator's glab login."""
+
+import json
+import re
+import subprocess
+from urllib.parse import quote, urlsplit
+
+_HOST = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?")
+_SEGMENT = re.compile(r"[\w.-]+", re.ASCII)
+_SCP = re.compile(r"(?:[^@/:]+@)?([^@/:]+):(.*)", re.DOTALL)
+_SCOPE = "workflow::"
+_CLOSED = "Closed"
+_INVALID = (
+    "Expected a GitLab SSH or HTTP(S) remote with a group/project path "
+    "and no credentials"
+)
+
+
+class _Unavailable(Exception):
+    """glab could not provide the board; the message is safe to print."""
+
+
+def project(url):
+    """Return (glab hostname, project path) for a GitLab remote URL.
+
+    SSH forms (git@host:path, ssh://user@host[:port]/path) give the bare host,
+    since an SSH port is not the API's. HTTP(S) forms keep host:port, where the
+    API is served. Credentials, other schemes, local paths and paths with fewer
+    than two segments raise ValueError without echoing the URL.
+    """
+    if "://" in url:
+        try:
+            parts = urlsplit(url)
+            port = parts.port
+        except ValueError:
+            raise ValueError(_INVALID) from None
+        host = parts.hostname or ""
+        if parts.scheme in ("http", "https"):
+            if "@" in parts.netloc:
+                raise ValueError(_INVALID)
+            host = f"{host}:{port}" if port else host
+        elif parts.scheme != "ssh" or parts.password is not None:
+            raise ValueError(_INVALID)
+        if parts.query or parts.fragment or "#" in url:
+            raise ValueError(_INVALID)
+        path = parts.path
+    else:
+        match = _SCP.fullmatch(url)
+        if not match:
+            raise ValueError(_INVALID)
+        host, path = match[1], match[2]
+    name = host.rsplit(":", 1)[0]
+    segments = path.strip("/").removesuffix(".git").split("/")
+    if (
+        not _HOST.fullmatch(name)
+        or ".." in name
+        or len(segments) < 2
+        or any(not _SEGMENT.fullmatch(s) or s in (".", "..") for s in segments)
+    ):
+        raise ValueError(_INVALID)
+    return host, "/".join(segments)
+
+
+def _api(host, endpoint):
+    try:
+        result = subprocess.run(
+            ["glab", "api", "--hostname", host, endpoint],
+            check=False,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except FileNotFoundError:
+        raise _Unavailable(
+            "glab is not installed; install it and run glab auth login to import"
+        ) from None
+    except subprocess.TimeoutExpired:
+        raise _Unavailable("glab timed out reading the GitLab board") from None
+    if result.returncode:
+        raise _Unavailable(
+            "glab could not read the GitLab project; check glab auth status "
+            "and that the project exists"
+        )
+    try:
+        return json.loads(result.stdout)
+    except ValueError:
+        raise _Unavailable("glab returned an unexpected response") from None
+
+
+def _rows(value):
+    if not isinstance(value, list) or not all(isinstance(r, dict) for r in value):
+        raise _Unavailable("glab returned an unexpected response")
+    return value
+
+
+def _board(boards):
+    boards = [b for b in _rows(boards) if type(b.get("id")) is int]
+    if not boards:
+        return []
+    lists = _rows(min(boards, key=lambda b: b["id"]).get("lists") or [])
+    names = []
+    for row in sorted(
+        lists,
+        key=lambda r: r["position"] if type(r.get("position")) is int else 1 << 31,
+    ):
+        label = row.get("label")
+        name = label.get("name") if isinstance(label, dict) else None
+        if isinstance(name, str) and name.strip():
+            names.append(name)
+    return names
+
+
+def columns(url):
+    """Return (column names, None), or (None, a printable reason).
+
+    The first board (lowest id) gives its label lists by position, then
+    GitLab's implicit Closed column. With no label lists, the project's
+    workflow:: scoped labels are used in the order GitLab returns them.
+    """
+    host, path = project(url)
+    encoded = quote(path, safe="")
+    try:
+        names = _board(_api(host, f"projects/{encoded}/boards?per_page=100"))
+        if names:
+            return [*names, _CLOSED], None
+        search = quote(_SCOPE, safe="")
+        labels = _rows(
+            _api(host, f"projects/{encoded}/labels?per_page=100&search={search}")
+        )
+    except _Unavailable as e:
+        return None, str(e)
+    names = [
+        row["name"]
+        for row in labels
+        if isinstance(row.get("name"), str) and row["name"].startswith(_SCOPE)
+    ]
+    if names:
+        return names, None
+    return None, f"the GitLab project has no board label lists or {_SCOPE} labels"
