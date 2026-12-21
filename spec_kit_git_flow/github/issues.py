@@ -4,6 +4,8 @@ from urllib.parse import quote, urljoin
 from ..catalog import END, START, branch, validate
 from ..stages import BACKLOG, DONE, PROGRESS, RANK, READY, REVIEW, names, rank
 
+REOPENED = (PROGRESS, REVIEW)
+
 KEY = r"([0-9]{3,}):([A-Z][0-9]{2,})"
 MARK = re.compile(r"<!-- ([a-z0-9_.-]+)-spec-task:" + KEY + r" -->")
 BODY_LINK = re.compile(r"\]\(([^\s)]+)(\))?")
@@ -16,10 +18,7 @@ def _marker(client, key):
 
 def issue_key(client, issue):
     login = (issue.get("user") or {}).get("login") or ""
-    if "pull_request" in issue or login.lower() not in (
-        client.owner.lower(),
-        "github-actions[bot]",
-    ):
+    if "pull_request" in issue or login.lower() != client.owner.lower():
         return None
     markers = MARK.findall(issue.get("body") or "")
     if len(markers) > 1:
@@ -45,9 +44,9 @@ def issues(client):
     return found
 
 
-def render(repo, task):
+def render(repo, task, main="main"):
     url = "https://github.com/" + repo
-    folder = f"{url}/blob/main/specs/{task.folder}/"
+    folder = f"{url}/blob/{quote(main, safe='/')}/specs/{task.folder}/"
     ref = branch(task.key)
     source = f"[{task.folder}]({folder}spec.md) · [{task.code}]({folder}tasks.md#L{task.line})"
 
@@ -87,13 +86,14 @@ def update(client, issue, task, section):
     if body != new:
         changes["body"] = new
     labels = [x if isinstance(x, str) else x["name"] for x in issue.get("labels", [])]
-    if LABEL not in labels:
+    if LABEL not in {label.lower() for label in labels}:
         changes["labels"] = [*labels, LABEL]
     if changes:
         client.rest("PATCH", f"/issues/{issue['number']}", changes)
 
 
-def sync(client, board, tasks, known=None, statuses=None):
+def sync(client, board, tasks, known=None, statuses=None, stages=None, main="main"):
+    """Mirror open tasks to issues and set cards from each task's Git stage."""
     validate(tasks)
     known = issues(client) if known is None else known
     active = [
@@ -106,7 +106,7 @@ def sync(client, board, tasks, known=None, statuses=None):
         board.load_remaining()
     for task in active:
         issue = known.get(task.key)
-        section = render(client.repo, task)
+        section = render(client.repo, task, main)
         if issue is None:
             marker = _marker(client, task.key)
             issue = client.rest(
@@ -138,17 +138,18 @@ def sync(client, board, tasks, known=None, statuses=None):
             if blocker not in linked:
                 client.rest("POST", path, {"issue_id": blocker})
     print(f"{len(active)} open tasks synced")
-    reconcile(client, board, tasks, known, statuses)
+    reconcile(client, board, tasks, known, statuses, stages, main)
 
 
-def _task_pulls(client, ref):
-    path = f"/pulls?state=all&base=main&head={client.owner}:{quote(ref, safe='')}"
+def _task_pulls(client, ref, main):
+    base = quote(main, safe="")
+    path = f"/pulls?state=all&base={base}&head={client.owner}:{quote(ref, safe='')}"
     return [
         pr
         for pr in client.pages(path + "&per_page=100")
         if (pr.get("head") or {}).get("ref") == ref
         and ((pr["head"].get("repo") or {}).get("full_name")) == client.repo
-        and (pr.get("base") or {}).get("ref") == "main"
+        and (pr.get("base") or {}).get("ref") == main
     ]
 
 
@@ -159,41 +160,23 @@ def _reference(client, issue, key, pr):
         client.rest("POST", path, {"body": note})
 
 
-def _reopened_after(client, number, moment):
-    return any(
-        event.get("event") == "reopened" and (event.get("created_at") or "") > moment
-        for event in client.pages(f"/issues/{number}/events?per_page=100")
-    )
+def _evidence(stage, pulls):
+    """Return Git's stage, raised to review by an open non-draft PR."""
+    if RANK[stage] < RANK[REVIEW] and any(
+        pr["state"] == "open" and not pr.get("draft") for pr in pulls
+    ):
+        return REVIEW
+    return stage
 
 
-def _ahead(client, ref):
-    data = client.rest("GET", f"/compare/main...{quote(ref)}?per_page=1")
-    ahead = data.get("ahead_by") if isinstance(data, dict) else None
-    if type(ahead) is not int:
-        raise RuntimeError(f"GitHub did not compare {ref} with main")
-    return ahead > 0
+def reconcile(client, board, tasks, known, statuses=None, stages=None, main="main"):
+    """Set each task's card from its Git stage and add PR references.
 
-
-def _evidence(client, issue, ref, pulls, on_done):
-    """Return the stage GitHub's state supports and whether it may move back."""
-    reopened = on_done
-    merged = max((pr["merged_at"] for pr in pulls if pr.get("merged_at")), default=None)
-    if merged and _reopened_after(client, issue["number"], merged):
-        merged, reopened = None, True
-    if merged:
-        stage = READY
-    elif any(pr["state"] == "open" and not pr.get("draft") for pr in pulls):
-        stage = REVIEW
-    elif reopened or pulls or _ahead(client, ref):
-        stage = PROGRESS
-    else:
-        stage = BACKLOG
-    return stage, reopened
-
-
-def reconcile(client, board, tasks, known, statuses=None):
-    """Set each task's card and PR reference; cards move forward by stage rank."""
+    Cards move forward by stage rank. They move back only when the card is on
+    Done while its issue is open, or when Git reopens a Ready for Testing task.
+    """
     labels = names(statuses)
+    stages = stages or {}
     for task in tasks:
         issue = known.get(task.key)
         if issue is None:
@@ -206,18 +189,20 @@ def reconcile(client, board, tasks, known, statuses=None):
             continue
         if task.done:
             continue
-        ref = branch(task.key)
-        pulls = _task_pulls(client, ref)
+        pulls = _task_pulls(client, branch(task.key), main)
         for pr in pulls:
             if pr["state"] == "open":
                 _reference(client, issue, task.key, pr)
-        if board is None:
+        if board is None or board.held(node):
             continue
         current = board.status(node)
-        stage, reopened = _evidence(client, issue, ref, pulls, current == labels[DONE])
+        git_stage = stages.get(task.key, BACKLOG)
+        stage = _evidence(git_stage, pulls)
         status = labels[stage]
-        if status != current and (
-            not current or reopened or RANK[stage] > rank(labels, current)
-        ):
+        held = rank(labels, current)
+        back = current == labels[DONE] or (
+            held >= RANK[READY] and git_stage in REOPENED
+        )
+        if status != current and (not current or back or RANK[stage] > held):
             board.set_status(node, status)
             print(f"{task.key} → {status}")

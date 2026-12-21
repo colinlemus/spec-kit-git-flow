@@ -9,14 +9,14 @@ GitHub is an optional host. When configured, sync also mirrors each open task to
 From a project initialized with Spec Kit CLI 1.0.13 or later:
 
 ```sh
-specify extension add git-flow --from https://github.com/colinlemus/spec-kit-git-flow/archive/refs/tags/v1.1.0.zip
+specify extension add git-flow --from https://github.com/colinlemus/spec-kit-git-flow/archive/refs/tags/v1.2.0.zip
 specify extension list
 ```
 
-Review it and confirm the CLI trust prompt. This is a third-party extension, not Spec Kit's built-in `git` or `github` extension. To install from another host or mirror, clone tag `v1.1.0` and install the checkout:
+Review it and confirm the CLI trust prompt. This is a third-party extension, not Spec Kit's built-in `git` or `github` extension. To install from another host or mirror, clone tag `v1.2.0` and install the checkout:
 
 ```sh
-git clone --branch v1.1.0 --depth 1 <mirror-url> spec-kit-git-flow
+git clone --branch v1.2.0 --depth 1 <mirror-url> spec-kit-git-flow
 specify extension add --dev ./spec-kit-git-flow
 ```
 
@@ -156,10 +156,10 @@ The board changes only when sync runs. Git status lines still come from Git, so 
 
 The repository was renamed from `colinlemus/spec-kit-github-flow`; its old archive and commit URLs redirect.
 
-Install 1.1.0 under its new id `git-flow` from the renamed repository, then remove the old `github-flow` extension and run setup:
+Install 1.2.0 under its new id `git-flow` from the renamed repository, then remove the old `github-flow` extension and run setup:
 
 ```sh
-specify extension add git-flow --from https://github.com/colinlemus/spec-kit-git-flow/archive/refs/tags/v1.1.0.zip
+specify extension add git-flow --from https://github.com/colinlemus/spec-kit-git-flow/archive/refs/tags/v1.2.0.zip
 specify extension remove github-flow
 python3 -B .specify/extensions/git-flow/git_flow.py setup
 ```

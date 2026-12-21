@@ -1,10 +1,13 @@
 import io
 import json
 import subprocess
+import sys
+import tarfile
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import git_flow as flow
@@ -242,6 +245,94 @@ class SyncTests(Repository):
         self.assertNotIn("secret", self.printed())
 
 
+class PushFlagTests(Repository):
+    def test_pushes_never_send_tags_or_submodules(self):
+        git(self.root, "config", "user.name", "t")
+        git(self.root, "config", "user.email", "t@example.com")
+        git(self.root, "config", "push.followTags", "true")
+        git(self.root, "tag", "--annotate", "-m", "mine", "v9", self.main)
+        pushes = self.pushes()
+        flow.sync(self.root)
+        git(self.root, "commit", "--quiet", "--allow-empty", "-m", "work")
+        work = git(self.root, "rev-parse", "HEAD")
+        git(self.root, "tag", "--annotate", "-m", "mine", "v10", work)
+        git(
+            self.root,
+            "push",
+            "--quiet",
+            "--no-follow-tags",
+            "origin",
+            "HEAD:refs/heads/task/001-T001",
+        )
+        flow.review(self.root, "001:T001")
+        self.assertEqual(len(pushes()), 3)
+        for command in pushes():
+            self.assertIn("--no-follow-tags", command)
+            self.assertIn("--no-recurse-submodules", command)
+        self.assertEqual(git(self.origin, "tag"), "")
+
+
+class ShallowTests(Repository):
+    def shallow(self):
+        flow.sync(self.root)
+        git(self.root, "checkout", "--quiet", "-b", "work", self.main)
+        git(self.root, "commit", "--quiet", "--allow-empty", "-m", "work")
+        git(self.root, "push", "--quiet", "origin", "HEAD:refs/heads/task/001-T001")
+        git(self.root, "checkout", "--quiet", "-")
+        git(
+            self.root,
+            "merge",
+            "--quiet",
+            "--no-ff",
+            "-m",
+            "Merge task/001-T001",
+            "work",
+        )
+        git(self.root, "commit", "--quiet", "--allow-empty", "-m", "later")
+        git(self.root, "push", "--quiet", "origin", "HEAD:main")
+        git(self.root, "push", "--quiet", "origin", ":refs/heads/task/001-T001")
+        clone = self.base / "shallow"
+        uri = self.origin.as_uri()
+        git(self.base, "clone", "--quiet", "--depth", "1", uri, str(clone))
+        self.assertEqual(git(clone, "rev-parse", "--is-shallow-repository"), "true")
+        return clone
+
+    def test_shallow_clone_is_deepened_before_deriving_stages(self):
+        clone = self.shallow()
+        pushes = self.pushes()
+        flow.sync(clone)
+        self.assertEqual(pushes(), [])
+        self.assertEqual(self.remote_branches(), {"task/001-T003": self.main})
+        self.assertRegex(self.printed(), r"001:T001  Ready for Testing  task/001-T001")
+        self.assertRegex(self.printed(), r"001:T003  Backlog +task/001-T003")
+        self.assertIn("Fetched the full history of this shallow clone", self.printed())
+        note = [
+            c
+            for c in self.output.call_args_list
+            if c.args == ("Fetched the full history of this shallow clone",)
+        ]
+        self.assertEqual([c.kwargs.get("file") for c in note], [sys.stderr])
+        self.assertEqual(git(clone, "rev-parse", "--is-shallow-repository"), "false")
+
+    def test_shallow_clone_that_cannot_be_deepened_is_refused(self):
+        clone = self.shallow()
+        real = subprocess.run
+
+        def fake(args, **kwargs):
+            if "--unshallow" in args:
+                return subprocess.CompletedProcess(args, 128, b"", b"fatal: secret")
+            return real(args, **kwargs)
+
+        self.enterContext(
+            patch("spec_kit_git_flow.git.subprocess.run", side_effect=fake)
+        )
+        with self.assertRaisesRegex(
+            ValueError, "^Shallow clone: run git fetch --unshallow$"
+        ):
+            Git(clone).fetch()
+        self.assertEqual(git(clone, "for-each-ref", "refs/git-flow"), "")
+
+
 class GitTests(Repository):
     def test_fetch_uses_a_private_namespace_and_prunes(self):
         repo = Git(self.root)
@@ -277,9 +368,100 @@ class GitTests(Repository):
         self.assertFalse(specs.exists())
 
     def test_missing_main_fails_without_writing_refs(self):
-        with self.assertRaisesRegex(ValueError, "git fetch failed"):
+        with self.assertRaisesRegex(
+            ValueError, "^origin has no trunk branch yet; push it first$"
+        ):
             Git(self.root, main="trunk").fetch()
         self.assertEqual(git(self.root, "for-each-ref", "refs/git-flow"), "")
+
+    def test_empty_remote_says_to_push_main(self):
+        empty = self.base / "empty.git"
+        git(self.base, "init", "--quiet", "--bare", str(empty))
+        git(self.root, "remote", "add", "empty", str(empty))
+        with self.assertRaisesRegex(ValueError, "^empty has no main branch yet"):
+            Git(self.root, remote="empty").fetch()
+
+    def test_every_git_call_disables_terminal_prompts(self):
+        run = self.enterContext(
+            patch("spec_kit_git_flow.git.subprocess.run", wraps=subprocess.run)
+        )
+        with Git(self.root).snapshot():
+            pass
+        self.assertTrue(run.call_args_list)
+        for call in run.call_args_list:
+            self.assertEqual(call.kwargs["env"]["GIT_TERMINAL_PROMPT"], "0")
+
+    def test_git_version_is_checked_once_per_instance(self):
+        run = self.enterContext(
+            patch("spec_kit_git_flow.git.subprocess.run", wraps=subprocess.run)
+        )
+        repo = Git(self.root)
+        repo.fetch()
+        repo.fetch()
+        versions = [c for c in run.call_args_list if c.args[0][1:] == ["version"]]
+        self.assertEqual(len(versions), 1)
+
+    def test_old_or_unknown_git_is_refused_before_fetching(self):
+        real = subprocess.run
+        for output in (b"git version 2.28.9\n", b"git version 1.99.0\n", b"nope\n"):
+
+            def fake(args, output=output, **kwargs):
+                if args[1:] == ["version"]:
+                    return subprocess.CompletedProcess(args, 0, output, b"")
+                return real(args, **kwargs)
+
+            with (
+                self.subTest(output=output),
+                patch("spec_kit_git_flow.git.subprocess.run", side_effect=fake),
+                self.assertRaisesRegex(ValueError, "^Git 2.29 or newer is required$"),
+            ):
+                Git(self.root).fetch()
+        self.assertEqual(git(self.root, "for-each-ref", "refs/git-flow"), "")
+
+    def test_python_without_the_tar_data_filter_is_refused(self):
+        old = SimpleNamespace(open=tarfile.open, TarError=tarfile.TarError)
+        with (
+            patch("spec_kit_git_flow.git.tarfile", old),
+            self.assertRaisesRegex(ValueError, "^Python 3.11.4 or newer is required$"),
+            Git(self.root).snapshot(),
+        ):
+            pass
+        self.assertEqual(git(self.root, "for-each-ref", "refs/git-flow"), "")
+
+    def test_unsafe_entry_under_specs_is_a_clear_error(self):
+        (self.root / "specs/evil").symlink_to("/etc")
+        git(self.root, "add", ".")
+        git(self.root, "commit", "--quiet", "-m", "evil")
+        git(self.root, "push", "--quiet", "origin", "HEAD:main")
+        with (
+            self.assertRaisesRegex(ValueError, "^Unsafe entry under specs/ on main$"),
+            Git(self.root).snapshot(),
+        ):
+            pass
+
+    def test_specs_that_is_not_a_directory_is_refused(self):
+        git(self.root, "rm", "--quiet", "-r", "specs")
+        (self.root / "specs").symlink_to("/etc")
+        git(self.root, "add", ".")
+        git(self.root, "commit", "--quiet", "-m", "link")
+        git(self.root, "push", "--quiet", "origin", "HEAD:main")
+        with (
+            self.assertRaisesRegex(ValueError, "^Unsafe entry under specs/ on main$"),
+            Git(self.root).snapshot(),
+        ):
+            pass
+
+    def test_main_without_specs_says_to_merge_a_spec(self):
+        git(self.root, "rm", "--quiet", "-r", "specs")
+        git(self.root, "commit", "--quiet", "-m", "no specs")
+        git(self.root, "push", "--quiet", "origin", "HEAD:main")
+        with (
+            self.assertRaisesRegex(
+                ValueError, "^No specs/ on main yet; merge a spec first$"
+            ),
+            Git(self.root).snapshot(),
+        ):
+            pass
 
     def test_push_refuses_names_outside_task_branches(self):
         repo = Git(self.root)
