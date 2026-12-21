@@ -3,7 +3,7 @@ import io
 import unittest
 from contextlib import redirect_stdout
 
-from spec_kit_git_flow.gitlab_board import (
+from spec_kit_git_flow.gitlab.board import (
     TITLE,
     Board,
     columns,

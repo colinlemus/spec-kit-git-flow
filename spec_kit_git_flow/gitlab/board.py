@@ -1,7 +1,7 @@
 """A GitLab issue board whose label lists are statuses and Closed is done."""
 
-from .stages import BACKLOG, DONE, PROGRESS, RANK, READY, REVIEW, names
-from .workflow import working
+from ..stages import BACKLOG, DONE, PROGRESS, RANK, READY, REVIEW, names
+from ..workflow import working
 
 TITLE = "Spec Kit Git Flow"
 OPEN = "Open"
