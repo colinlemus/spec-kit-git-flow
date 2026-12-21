@@ -13,7 +13,7 @@ _REMOTE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 _HIDDEN = {"Cc", "Cf", "Cs", "Zl", "Zp"}
 _LENGTH = 50
-_KEYS = {"remote", "main", "github", "statuses"}
+_KEYS = {"remote", "main", "github", "gitlab", "statuses"}
 
 
 @dataclass(frozen=True)
@@ -22,6 +22,7 @@ class Config:
     main: str = "main"
     github: int | None = None
     statuses: dict = field(default_factory=lambda: dict(DEFAULTS))
+    gitlab: int | None = None
 
 
 class _DuplicateKey(ValueError):
@@ -60,13 +61,14 @@ def _ref_name(value, pattern):
     )
 
 
-def _project(value):
-    if not isinstance(value, dict) or set(value) != {"project"}:
+def _number(value, host, key):
+    """Return the positive id under value's only key, or raise naming the shape."""
+    if not isinstance(value, dict) or set(value) != {key}:
         value = {}
-    number = value.get("project")
+    number = value.get(key)
     if type(number) is not int or number < 1:
         raise ValueError(
-            f'Expected "github": {{"project": N}} with a positive N in {PATH}'
+            f'Expected "{host}": {{"{key}": N}} with a positive N in {PATH}'
         )
     return number
 
@@ -102,17 +104,21 @@ def parse(text):
         data = None
     if not isinstance(data, dict) or set(data) - _KEYS:
         raise ValueError(
-            f"Expected a JSON object with only remote, main, github and statuses "
-            f"in {PATH}"
+            f"Expected a JSON object with only remote, main, github, gitlab and "
+            f"statuses in {PATH}"
         )
+    if "github" in data and "gitlab" in data:
+        raise ValueError(f"Configure one host: github or gitlab in {PATH}")
     remote = data.get("remote", Config.remote)
     if not _ref_name(remote, _REMOTE):
         raise ValueError(f"Expected a Git remote name for remote in {PATH}")
     main = data.get("main", Config.main)
     if not _ref_name(main, _BRANCH):
         raise ValueError(f"Expected a Git branch name for main in {PATH}")
-    github = _project(data["github"]) if "github" in data else None
-    return Config(remote, main, github, _statuses(data.get("statuses", {})))
+    github = _number(data["github"], "github", "project") if "github" in data else None
+    gitlab = _number(data["gitlab"], "gitlab", "board") if "gitlab" in data else None
+    statuses = _statuses(data.get("statuses", {}))
+    return Config(remote, main, github, statuses, gitlab)
 
 
 def load(root: Path):
