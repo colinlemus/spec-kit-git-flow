@@ -28,6 +28,12 @@ class Fake:
         self.event_reads = []
         self.compares = []
         self.writes = []
+        self.renames = {}
+        self.lookups = []
+
+    def same_repository(self, name):
+        self.lookups.append(name)
+        return self.renames.get(name, False)
 
     def add_issue(self, login, **data):
         n = len(self.data) + 1
@@ -244,6 +250,7 @@ class Flow(unittest.TestCase):
         )
         sync(self.git, self.board, self.tasks)
         self.assertEqual(len(self.git.data), 7)
+        self.assertEqual(self.git.lookups, ["old"])
         self.assertFalse(any(method == "PATCH" for method, _ in self.git.writes))
         self.assertEqual(self.git.blocks, [105])
         self.board.ensure_item.assert_any_call("I5", "Backlog")
@@ -252,6 +259,59 @@ class Flow(unittest.TestCase):
             sync(self.git, self.board, self.tasks)
         self.assertIn("Refs #5", self.git.comments[0]["body"])
         self.board.set_status.assert_called_once_with("I5", "Code Review")
+
+    def test_former_repository_name_keeps_task_and_rewrites_only_its_marker(self):
+        self.git.renames["old-tools"] = True
+        sync(self.git, None, self.tasks)
+        issue = self.git.data[0]
+        current = issue["body"]
+        issue["body"] = current.replace("<!-- tools-", "<!-- old-tools-")
+        self.git.writes.clear()
+        sync(self.git, None, self.tasks)
+        self.assertEqual(self.git.writes, [("PATCH", "/issues/1")])
+        self.assertEqual(issue["body"], current)
+        self.assertEqual(self.git.lookups, ["old-tools"] * 2)
+        self.git.writes.clear()
+        sync(self.git, None, self.tasks)
+        self.assertFalse(self.git.writes)
+        self.assertEqual(self.git.lookups, ["old-tools"] * 2)
+
+    def test_former_name_import_matches_a_current_name_import(self):
+        bodies = []
+        for name in ("tools", "old-tools"):
+            git = Fake()
+            git.renames["old-tools"] = True
+            git.add_issue(
+                "demo",
+                title="[001 T001] Find",
+                body=f"Snapshot\n\n<!-- {name}-spec-task:001:T001 -->",
+            )
+            closed = git.add_issue(
+                "demo", body=f"<!-- {name}-spec-task:002:T001 -->", labels=[]
+            )
+            closed["state"] = "closed"
+            with patch("builtins.print"):
+                sync(git, None, self.tasks)
+            self.assertEqual(len(git.data), 3)
+            self.assertEqual(
+                [w for w in git.writes if w[0] == "PATCH"], [("PATCH", "/issues/1")]
+            )
+            self.assertIn(f"<!-- {name}-spec-task:002:T001 -->", closed["body"])
+            bodies.append(git.data[0]["body"])
+        self.assertEqual(bodies[0], bodies[1])
+
+    def test_foreign_repository_marker_is_not_a_task(self):
+        marker = "<!-- elsewhere-spec-task:001:T001 -->"
+        self.git.add_issue("demo", title="Moved here", body=marker)
+        sync(self.git, None, self.tasks)
+        self.assertEqual(len(self.git.data), 4)
+        self.assertEqual(self.git.data[0]["body"], marker)
+        self.assertEqual(self.git.lookups, ["elsewhere"])
+        self.git.add_issue("demo", title="[001 T002] Display", body=marker)
+        self.git.writes.clear()
+        with self.assertRaisesRegex(ValueError, "Missing repository task marker"):
+            sync(self.git, self.board, self.tasks)
+        self.assertFalse(self.git.writes)
 
     def test_migrate_imported_issue_keeps_snapshot_and_marker(self):
         issue = self.git.add_issue(
