@@ -405,7 +405,15 @@ def sync(root):
         publish_branches(git, tasks, sha, closed | merged)
         print_status(rows, statuses)
         if client is not None:
-            flow_sync(client, board, tasks, known, statuses=statuses)
+            flow_sync(
+                client,
+                board,
+                tasks,
+                known,
+                statuses=statuses,
+                stages={row.key: row.stage for row in rows},
+                main=settings.main,
+            )
 
 
 def print_status(rows, statuses=None):
