@@ -74,6 +74,65 @@ class StatusNameTests(unittest.TestCase):
                 self.assertEqual(self.parse_review(name), dict(DEFAULTS, review=name))
 
 
+class HostTests(unittest.TestCase):
+    def test_gitlab_board_is_parsed(self):
+        settings = config.parse('{"gitlab": {"board": 12}}')
+        self.assertEqual(settings.gitlab, 12)
+        self.assertIsNone(settings.github)
+
+    def test_hosts_default_to_none(self):
+        settings = config.parse("{}")
+        self.assertIsNone(settings.gitlab)
+        self.assertIsNone(settings.github)
+        self.assertEqual(config.parse('{"github": {"project": 3}}').gitlab, None)
+
+    def test_positional_fields_are_unchanged(self):
+        settings = config.Config("up", "trunk", 3)
+        self.assertEqual((settings.github, settings.gitlab), (3, None))
+
+    def test_invalid_gitlab_values_are_refused(self):
+        for value in (
+            None,
+            {},
+            [],
+            12,
+            {"board": 0},
+            {"board": -1},
+            {"board": "12"},
+            {"board": True},
+            {"board": 1.0},
+            {"board": 1, "project": 2},
+            {"project": 2},
+        ):
+            with (
+                self.subTest(value=value),
+                self.assertRaisesRegex(ValueError, r'"gitlab": \{"board": N\}'),
+            ):
+                config.parse(json.dumps({"gitlab": value}))
+
+    def test_both_hosts_are_refused(self):
+        text = json.dumps({"github": {"project": 1}, "gitlab": {"board": 2}})
+        with self.assertRaisesRegex(ValueError, "Configure one host: github or gitlab"):
+            config.parse(text)
+
+    def test_unknown_keys_name_gitlab(self):
+        with self.assertRaisesRegex(ValueError, "gitlab"):
+            config.parse('{"bitbucket": {}}')
+
+    def test_gitlab_duplicate_keys_are_refused(self):
+        with self.assertRaisesRegex(ValueError, 'duplicate key "board"'):
+            config.parse('{"gitlab": {"board": 1, "board": 2}}')
+
+    def test_gitlab_is_loaded_from_disk(self):
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".specify").mkdir()
+            (root / config.PATH).write_text('{"gitlab": {"board": 5}}', "utf-8")
+            self.assertEqual(config.load(root).gitlab, 5)
+
+
 class ExistingConfigTests(unittest.TestCase):
     def test_this_repository_config_still_parses(self):
         path = ROOT / config.PATH

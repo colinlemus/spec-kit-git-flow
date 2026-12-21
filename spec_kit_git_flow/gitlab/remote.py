@@ -5,7 +5,7 @@ import re
 import subprocess
 from urllib.parse import quote, urlsplit
 
-from .workflow import working
+from ..workflow import working
 
 _HOST = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?")
 _SEGMENT = re.compile(r"[\w.-]+", re.ASCII)
@@ -52,15 +52,23 @@ def project(url):
         if not match:
             raise ValueError(_INVALID)
         host, path = match[1], match[2]
-    segments = path.strip("/").removesuffix(".git").split("/")
-    if (
-        not _HOST.fullmatch(host)
-        or ".." in host
-        or len(segments) < 2
-        or any(not _SEGMENT.fullmatch(s) or s in (".", "..") for s in segments)
-    ):
+    path = "/".join(path.strip("/").removesuffix(".git").split("/"))
+    if not valid(host, path):
         raise ValueError(_INVALID)
-    return host, "/".join(segments)
+    return host, path
+
+
+def valid(host, path):
+    """Return whether host is a bare host name and path a group/project path."""
+    if not isinstance(host, str) or not isinstance(path, str):
+        return False
+    segments = path.split("/")
+    return (
+        _HOST.fullmatch(host) is not None
+        and ".." not in host
+        and len(segments) >= 2
+        and all(_SEGMENT.fullmatch(s) and s not in (".", "..") for s in segments)
+    )
 
 
 def _api(host, endpoint):

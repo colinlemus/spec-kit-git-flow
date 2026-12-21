@@ -84,7 +84,9 @@ class ProjectTests(unittest.TestCase):
 
 class ColumnsTests(unittest.TestCase):
     def setUp(self):
-        self.run = self.enterContext(patch("spec_kit_git_flow.gitlab.subprocess.run"))
+        self.run = self.enterContext(
+            patch("spec_kit_git_flow.gitlab.remote.subprocess.run")
+        )
 
     def respond(self, boards, labels=None):
         replies = [done(json.dumps(boards))]
