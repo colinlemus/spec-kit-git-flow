@@ -18,8 +18,9 @@ from spec_kit_git_flow.github.client import Client
 from spec_kit_git_flow.github.issues import issues
 from spec_kit_git_flow.github.issues import sync as flow_sync
 from spec_kit_git_flow.github.setup_board import setup_board
-from spec_kit_git_flow.stages import DONE, READY, REVIEW
+from spec_kit_git_flow.stages import DEFAULTS, DONE, READY, REVIEW
 from spec_kit_git_flow.state import derive, line, summary
+from spec_kit_git_flow.workflow import describe, map_statuses
 
 # Digests of every workflow earlier releases installed. Setup removes only these.
 RELEASED_WORKFLOWS = {
@@ -131,6 +132,33 @@ def write_github(root, number):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     print("Updated", PATH)
+
+
+def import_statuses(root, columns, source):
+    """Record a host's column names as statuses once; return True when written."""
+    path = _linked(root, PATH)
+    old = path.read_text(encoding="utf-8") if path.exists() else "{}"
+    parse(old)
+    data = json.loads(old)
+    if "statuses" in data:
+        print(f"Statuses are already set in {PATH}; not importing {source}.")
+        return False
+    mapping = map_statuses(columns or [])
+    try:
+        text = json.dumps({**data, "statuses": mapping}, indent=2) + "\n"
+        parse(text)
+    except (TypeError, ValueError):
+        mapping = None
+    if mapping is None or mapping == DEFAULTS:
+        print(f"Keeping the default statuses; {source} has no other workflow.")
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    print(f"Imported statuses from {source} into {PATH}:")
+    for row in describe(mapping):
+        print(f"  {row}")
+    print("Review and commit them; later runs use these names without the host.")
+    return True
 
 
 def setup(root):
