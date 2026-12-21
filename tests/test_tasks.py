@@ -136,6 +136,151 @@ Not part of the task.
         )
         self.assertEqual((task.code, task.line), ("T003", 11))
 
+    def test_byte_order_mark_before_the_first_task(self):
+        first, second = parse("001-demo", "\ufeff- [ ] T001 First\n- [ ] T002 Second")
+        self.assertEqual((first.code, first.line, first.text), ("T001", 1, "First"))
+        self.assertEqual(second.code, "T002")
+
+    def test_indented_code_blocks_are_not_tasks(self):
+        found = parse(
+            "001-demo",
+            """# Example
+
+    - [ ] T001 Code after a heading
+Intro paragraph.
+
+    - [ ] T002 Code after a blank line
+
+\t- [ ] T003 Tab-indented code
+- [ ] T004 Real task:
+
+      - [ ] T005 Code inside the task
+- [ ] T006 Real
+""",
+        )
+        self.assertEqual([t.code for t in found], ["T004", "T006"])
+        self.assertEqual(
+            found[0].text, "Real task:\n\n    - [ ] T005 Code inside the task"
+        )
+
+    def test_nested_list_items_stay_tasks(self):
+        found = parse(
+            "001-demo",
+            """- Phase 1
+    - [ ] T001 Nested
+    - [ ] T002 Nested
+
+    - [ ] T003 Nested after a blank line
+1. Ordered
+   - [ ] T004 Under an ordered item
+
+   - [ ] T005 After a blank line
+- [ ] T006 Parent
+  - [ ] T007 Child
+        lazy text
+""",
+        )
+        self.assertEqual([t.code for t in found], [f"T00{n}" for n in range(1, 8)])
+
+    def test_html_comments_are_not_tasks(self):
+        found = parse(
+            "001-demo",
+            """<!-- - [ ] T001 Single line -->
+<!--
+- [ ] T002 Multi-line
+-->
+- [ ] T003 Real
+  <!-- note
+  - [ ] T004 Hidden in the task
+  -->
+<!-->
+- [ ] T005 After an empty comment
+""",
+        )
+        self.assertEqual([t.code for t in found], ["T003", "T005"])
+        self.assertEqual(
+            found[0].text,
+            "Real\n<!-- note\n- [ ] T004 Hidden in the task\n-->",
+        )
+
+    def test_unclosed_blocks_name_the_opening_line(self):
+        for content, error in (
+            (
+                "- [ ] T001 Ok\n```md\n- [ ] T002 Hidden",
+                "tasks.md:2: unclosed code fence",
+            ),
+            ("- [ ] T001 Ok\n  ~~~~\n~~~\n", "tasks.md:2: unclosed code fence"),
+            ("- [ ] T001 Ok\n\n<!--\n- [ ] T002", "tasks.md:3: unclosed HTML comment"),
+        ):
+            with (
+                self.subTest(content=content),
+                self.assertRaisesRegex(ValueError, error),
+            ):
+                parse("001-demo", content)
+
+    def test_fences_follow_commonmark(self):
+        found = parse(
+            "001-demo",
+            """```py`x
+- [ ] T001 Not a fence above
+~~~ py`x
+- [ ] T002 Tilde info may hold backticks
+~~~
+```
+- [ ] T003 Hidden
+````
+- [ ] T004 Longer closing fence
+````
+```
+- [ ] T005 Hidden by the shorter fence
+````
+~~~
+```
+- [ ] T006 Hidden by the other fence character
+~~~
+- [ ] T007 Real
+""",
+        )
+        self.assertEqual([t.code for t in found], ["T001", "T004", "T007"])
+
+    def test_malformed_dependencies(self):
+        for text in (
+            "depends on t001",
+            "depends on 1:T001",
+            "depends on 02:T001",
+            "Depends on T01",
+            "depends on T001, t002",
+            "depends on T001 and 1 T002",
+            "depends on T001-t003",
+            "Depends on: T001",
+            "depends on T001 or T002",
+        ):
+            with (
+                self.subTest(text=text),
+                self.assertRaisesRegex(ValueError, "tasks.md:1: Malformed dependency"),
+            ):
+                parse("002-demo", f"- [ ] T009 Work ({text})")
+
+    def test_ordered_or_quoted_checkboxes_are_errors(self):
+        for row in (
+            "1. [ ] T002 Ordered",
+            "  2) [x] T002 Nested",
+            "> - [ ] T002 Quoted",
+        ):
+            with (
+                self.subTest(row=row),
+                self.assertRaisesRegex(ValueError, "tasks.md:2: write tasks as"),
+            ):
+                parse("001-demo", "- [x] T001 First\n" + row)
+
+    def test_prose_after_depends_on_is_not_a_dependency(self):
+        (task,) = parse(
+            "002-demo",
+            "- [ ] T009 Work depends on the Phase 2 setup, US1 and step 3; "
+            "depends on T001: setup. Depends on T002-related checks.",
+        )
+        self.assertEqual(task.dependencies, ("002:T001", "002:T002"))
+
     def test_notes_and_links_are_not_checkboxes(self):
         (task,) = parse(
             "009-example",
@@ -165,12 +310,35 @@ Not part of the task.
     def test_legacy_acceptance_ids_are_scoped(self):
         content = "\n".join(f"- [x] P{p}: Test case" for p in (1, 1, 2, 2))
         tasks = parse("003-legacy", content)
-        self.assertEqual(
-            [t.key for t in tasks], ["003:A01", "003:A02", "003:A03", "003:A04"]
-        )
+        self.assertEqual(len({t.key for t in tasks}), 4)
+        for task in tasks:
+            self.assertRegex(task.key, r"^003:L[0-9]{9}$")
+            self.assertEqual(task.title, f"[003 {task.code}] {task.text}")
         self.assertEqual(tasks[-1].text, "P2: Test case")
         with self.assertRaises(ValueError):
             parse("003-another-project", "- [ ] P1: Unstable ID")
+
+    def test_legacy_ids_never_collide_or_shift(self):
+        rows = ["- [x] P1: Specify tests.", "- [x] P2: Ship it.", "- [x] P2: Ship it."]
+        before = parse("003-legacy", "\n".join(rows))
+        moved = parse(
+            "003-legacy",
+            "\n".join(
+                [
+                    "- [x] A01 Explicit acceptance",
+                    rows[2],
+                    "- [ ] A02 Another explicit row",
+                    "- [x] P1: Added later.",
+                    rows[1],
+                    "- [X] P1:  Specify\ttests.",
+                ]
+            ),
+        )
+        self.assertEqual([t.code for t in moved[:3:2]], ["A01", "A02"])
+        self.assertEqual(
+            [t.code for t in before], [moved[5].code, moved[1].code, moved[4].code]
+        )
+        self.assertEqual(len({t.key for t in moved}), 6)
 
     def test_unfinished_title_link_consumes_the_tail_once(self):
         tail = "[a](" * 4000
