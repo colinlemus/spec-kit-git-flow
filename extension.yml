@@ -12,9 +12,10 @@ requires:
   speckit_version: ">=1.0.13"
   tools:
     - name: python3
-      version: ">=3.11"
+      version: ">=3.11.4"
       required: true
     - name: git
+      version: ">=2.29"
       required: true
     - name: gh
       required: false

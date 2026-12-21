@@ -7,6 +7,9 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+VERSION = re.search(
+    r'^  version: "([^"]+)"$', (ROOT / "extension.yml").read_text(), re.MULTILINE
+)[1]
 ENTRY = ".specify/extensions/git-flow/git_flow.py"
 VERBS = ("setup", "publish", "sync", "status", "review")
 
@@ -64,11 +67,13 @@ class InstallTests(unittest.TestCase):
         installed = (project / ENTRY).parent
         self.assertFalse((installed / ".git").exists())
         self.assertFalse((installed / "tests").exists())
-        self.assertIn('version: "1.2.0"', (installed / "extension.yml").read_text())
         self.assertIn(
-            '"version": "1.2.0"', (installed.parent / ".registry").read_text()
+            f'version: "{VERSION}"', (installed / "extension.yml").read_text()
         )
-        for path in ("README.md", "spec_kit_git_flow/github/issues.py"):
+        self.assertIn(
+            f'"version": "{VERSION}"', (installed.parent / ".registry").read_text()
+        )
+        for path in ("README.md", "LICENSE", "spec_kit_git_flow/github/issues.py"):
             self.assertTrue((installed / path).is_file(), path)
         skills = project / ".claude/skills"
         self.assertEqual(

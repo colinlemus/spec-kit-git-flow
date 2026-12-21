@@ -1,7 +1,11 @@
+import re
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+VERSION = re.search(
+    r'^  version: "([^"]+)"$', (ROOT / "extension.yml").read_text(), re.MULTILINE
+)[1]
 REPOSITORY = "https://github.com/colinlemus/spec-kit-git-flow"
 OLD = "spec-kit-github-flow"
 RENAMED = (
@@ -17,8 +21,9 @@ class NameTests(unittest.TestCase):
 
     def test_readme_installs_from_the_renamed_repository(self):
         readme = (ROOT / "README.md").read_text()
-        archive = f"{REPOSITORY}/archive/refs/tags/v1.2.0.zip"
+        archive = f"{REPOSITORY}/archive/refs/tags/v{VERSION}.zip"
         self.assertEqual(readme.count(f"--from {archive}\n"), 2)
+        self.assertEqual(readme.count(f"--from {archive} --force\n"), 1)
         self.assertIn("specify extension remove github-flow\n", readme)
         self.assertEqual(readme.count(RENAMED), 1)
 

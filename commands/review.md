@@ -10,6 +10,9 @@ It fetches the remote, then appends `review` to the note on the tip of
 lease. It needs a Git committer identity and push access to the remote.
 
 The task must be open on main and its branch must have commits that are not on
-main. A new commit on the branch moves the task back to In Progress, so run
-review again after pushing fixes. If the notes push is rejected, report it and
-rerun. Never force-push notes or branches.
+main; otherwise review says to push the task branch first. A new commit on the
+branch moves the task back to In Progress, so run review again after pushing
+fixes. Done is final: review refuses a task checked on main, and a Done task
+is reopened only by unchecking its box on main through review, not by new
+commits. If the notes push is rejected, report it and rerun. Never
+force-push notes or branches.
