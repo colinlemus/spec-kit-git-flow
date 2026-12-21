@@ -1,3 +1,4 @@
+import copy
 import io
 import json
 import os
@@ -256,33 +257,286 @@ class ColumnsTests(unittest.TestCase):
         self.run.assert_not_called()
 
 
+def board(id, name, *names, hide=False):
+    rows = [
+        {"id": 500 + i, "position": i, "label": {"id": 1000 + i, "name": n}}
+        for i, n in enumerate(names)
+    ]
+    return {"id": id, "name": name, "hide_backlog_list": hide, "lists": rows}
+
+
+TEAM = board(4, "Team", "Todo", "Doing", "QA")
+TOPICS = board(1, "Topics", "UX", "frontend")
+TEAM_STATUSES = {
+    "backlog": "Todo",
+    "progress": "Doing",
+    "review": "Doing",
+    "ready": "QA",
+    "done": "Closed",
+}
+CREATED_STATUSES = {
+    "backlog": "Backlog",
+    "progress": "In Progress",
+    "review": "Code Review",
+    "ready": "Ready for Testing",
+    "done": "Closed",
+}
+DENIED = (
+    "GitLab user demo needs Maintainer or Owner access to this project "
+    "(access level 30, needs 40)"
+)
+
+
+class NotFound(RuntimeError):
+    pass
+
+
+class Host:
+    """A fake GitLab project client recording every call."""
+
+    def __init__(self, boards=(), labels=(), level=40):
+        self.boards = {b["id"]: copy.deepcopy(b) for b in boards}
+        self.labels = [{"id": 900 + i, "name": n} for i, n in enumerate(labels)]
+        self.level = level
+        self.calls = []
+        self.next = 70
+
+    def writes(self):
+        return [c for c in self.calls if c[0] in ("POST", "PUT", "DELETE")]
+
+    def require_maintainer(self):
+        self.calls.append(("ACCESS",))
+        if self.level < 40:
+            raise RuntimeError(DENIED)
+
+    def get(self, endpoint, params=None):
+        self.calls.append(("GET", endpoint))
+        _, id = endpoint.split("/")
+        if int(id) not in self.boards:
+            raise NotFound("HTTP 404")
+        return copy.deepcopy(self.boards[int(id)])
+
+    def pages(self, endpoint, params=None):
+        self.calls.append(("PAGES", endpoint))
+        rows = {"boards": list(self.boards.values()), "labels": self.labels}
+        return iter(copy.deepcopy(rows[endpoint]))
+
+    def post(self, endpoint, data):
+        if ("ACCESS",) not in self.calls:
+            raise AssertionError("write before the access check")
+        self.calls.append(("POST", endpoint, data))
+        self.next += 1
+        if endpoint == "boards":
+            self.boards[self.next] = board(self.next, data["name"])
+            return copy.deepcopy(self.boards[self.next])
+        if endpoint == "labels":
+            self.labels.append({"id": self.next, "name": data["name"]})
+            return copy.deepcopy(self.labels[-1])
+        _, id, _ = endpoint.split("/")
+        found = next(r for r in self.labels if r["id"] == data["label_id"])
+        rows = self.boards[int(id)]["lists"]
+        row = {"id": self.next, "position": len(rows), "label": dict(found)}
+        rows.append(row)
+        return row
+
+
+class ConfigureTests(unittest.TestCase):
+    """setup --gitlab adopts or creates the board, records it and imports once."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        (self.root / ".specify").mkdir()
+        self.config = self.root / ".specify/git-flow.json"
+
+    def run_setup(self, client, board=None):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            git_flow.configure_gitlab(client, self.root, board=board)
+        text = out.getvalue()
+        for secret in ("http", "://", "gitlab.com", "glab api"):
+            self.assertNotIn(secret, text)
+        return text
+
+    def saved(self):
+        return json.loads(self.config.read_text(encoding="utf-8"))
+
+    def test_creates_the_board_records_it_and_imports_its_statuses(self):
+        client = Host()
+        out = self.run_setup(client)
+        self.assertEqual(
+            self.saved(), {"gitlab": {"board": 71}, "statuses": CREATED_STATUSES}
+        )
+        writes = client.writes()
+        self.assertEqual(writes[0], ("POST", "boards", {"name": "Spec Kit Git Flow"}))
+        self.assertEqual(
+            [c[2]["name"] for c in writes if c[1] == "labels"],
+            ["Backlog", "In Progress", "Code Review", "Ready for Testing", "speckit"],
+        )
+        self.assertEqual(
+            writes[-1], ("POST", "labels", {"name": "speckit", "color": "#1864AB"})
+        )
+        self.assertEqual(len([c for c in writes if c[1] == "boards/71/lists"]), 4)
+        self.assertLess(client.calls.index(("ACCESS",)), client.calls.index(writes[0]))
+        self.assertIn("Created GitLab board Spec Kit Git Flow (#71)", out)
+        self.assertIn("Imported statuses from GitLab board #71", out)
+        self.assertIn("GitLab board #71\n", out)
+        self.assertIn("Review and commit .specify/git-flow.json", out)
+
+    def test_rerunning_keeps_the_config_and_never_reimports(self):
+        client = Host()
+        self.run_setup(client)
+        before = self.config.read_bytes()
+        client.calls.clear()
+        with (
+            patch("git_flow.gitlab_board.setup_board", side_effect=AssertionError),
+            patch("git_flow.gitlab_board.columns", side_effect=AssertionError),
+        ):
+            out = self.run_setup(client)
+            self.run_setup(client, board=71)
+        self.assertEqual(self.config.read_bytes(), before)
+        self.assertEqual(client.writes(), [])
+        self.assertIn("GitLab board #71", out)
+
+    def test_adopting_a_working_team_board_is_read_only(self):
+        self.config.write_text('{"remote": "upstream"}', encoding="utf-8")
+        client = Host([TOPICS, TEAM], ["Todo", "Doing", "QA", "speckit"])
+        out = self.run_setup(client, board=4)
+        self.assertEqual(
+            self.saved(),
+            {"remote": "upstream", "gitlab": {"board": 4}, "statuses": TEAM_STATUSES},
+        )
+        self.assertEqual(client.writes(), [])
+        self.assertIn("Using GitLab board Team (#4)", out)
+
+    def test_the_first_working_board_is_chosen(self):
+        client = Host([TOPICS, TEAM], ["Todo", "Doing", "QA"])
+        self.run_setup(client)
+        self.assertEqual(self.saved()["gitlab"], {"board": 4})
+        self.assertEqual(
+            client.writes(),
+            [("POST", "labels", {"name": "speckit", "color": "#1864AB"})],
+        )
+
+    def test_a_board_without_the_mapped_lists_stops_before_local_writes(self):
+        for text, chosen, missing in (
+            (
+                None,
+                1,
+                "Backlog, In Progress, Code Review, Ready for Testing",
+            ),
+            (
+                '{"statuses": {"review": "QA Review"}}',
+                4,
+                "Backlog, In Progress, QA Review, Ready for Testing",
+            ),
+        ):
+            with self.subTest(text=text):
+                if text is None:
+                    self.config.unlink(missing_ok=True)
+                else:
+                    self.config.write_text(text, encoding="utf-8")
+                client = Host([TOPICS, TEAM])
+                with (
+                    redirect_stdout(io.StringIO()),
+                    self.assertRaisesRegex(
+                        RuntimeError, f"board {chosen} has no label list for: {missing}"
+                    ),
+                ):
+                    git_flow.configure_gitlab(client, self.root, board=chosen)
+                if text is None:
+                    self.assertFalse(self.config.exists())
+                else:
+                    self.assertEqual(self.config.read_text(encoding="utf-8"), text)
+                self.assertEqual(client.writes(), [])
+
+    def test_existing_statuses_are_never_reimported(self):
+        settings = {"remote": "upstream", "main": "trunk", "statuses": TEAM_STATUSES}
+        self.config.write_text(json.dumps(settings), encoding="utf-8")
+        client = Host([TEAM], ["Todo", "Doing", "QA", "speckit"])
+        with patch("git_flow.gitlab_board.columns", side_effect=AssertionError):
+            out = self.run_setup(client)
+        self.assertEqual(self.saved(), {**settings, "gitlab": {"board": 4}})
+        self.assertNotIn("Imported", out)
+
+    def test_the_speckit_label_is_created_only_when_missing(self):
+        client = Host([TEAM], ["Todo", "Doing", "QA", "SpecKit"])
+        self.run_setup(client)
+        self.assertEqual(client.writes(), [])
+
+    def test_a_configured_github_host_is_refused(self):
+        text = '{"github": {"project": 5}}'
+        self.config.write_text(text, encoding="utf-8")
+        for chosen in (None, 4):
+            with self.subTest(board=chosen):
+                client = Host([TEAM])
+                with self.assertRaisesRegex(
+                    ValueError, "Configure one host: .* GitHub project 5"
+                ):
+                    git_flow.configure_gitlab(client, self.root, board=chosen)
+                self.assertEqual(client.calls, [])
+                self.assertEqual(self.config.read_text(encoding="utf-8"), text)
+
+    def test_a_configured_board_is_never_switched(self):
+        text = '{"gitlab": {"board": 3}}'
+        self.config.write_text(text, encoding="utf-8")
+        client = Host([TEAM, board(3, "Ours", "Todo", "Doing", "QA")], ["speckit"])
+        with self.assertRaisesRegex(
+            ValueError, "names GitLab board 3; refusing to switch to board 4"
+        ):
+            git_flow.configure_gitlab(client, self.root, board=4)
+        self.assertEqual(client.calls, [])
+        self.assertEqual(self.config.read_text(encoding="utf-8"), text)
+        self.run_setup(client, board=3)
+        self.assertEqual(
+            self.saved(), {"gitlab": {"board": 3}, "statuses": TEAM_STATUSES}
+        )
+        self.assertEqual(client.writes(), [])
+
+    def test_a_non_maintainer_is_refused_before_any_write(self):
+        for text in (None, '{"remote": "upstream"}'):
+            with self.subTest(text=text):
+                if text is not None:
+                    self.config.write_text(text, encoding="utf-8")
+                client = Host(level=30)
+                with self.assertRaisesRegex(RuntimeError, "Maintainer or Owner"):
+                    git_flow.configure_gitlab(client, self.root)
+                self.assertEqual(client.calls, [("ACCESS",)])
+                if text is None:
+                    self.assertFalse(self.config.exists())
+                else:
+                    self.assertEqual(self.config.read_text(encoding="utf-8"), text)
+
+    def test_invalid_config_stops_before_gitlab(self):
+        for text in ('{"gitlab": {}}', '{"gitlab": {"board": 0}}', "nope"):
+            with self.subTest(text=text):
+                self.config.write_text(text, encoding="utf-8")
+                client = Host()
+                with self.assertRaisesRegex(ValueError, "git-flow.json"):
+                    git_flow.configure_gitlab(client, self.root)
+                self.assertEqual(client.calls, [])
+                self.assertEqual(self.config.read_text(encoding="utf-8"), text)
+
+
 class SetupTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
         (self.root / ".specify").mkdir()
         self.config = self.root / ".specify/git-flow.json"
+        self.agents = self.root / "AGENTS.md"
         RUN(["git", "init", "-q", str(self.root)], check=True)
         RUN(
             ["git", "-C", str(self.root), "remote", "add", "origin", REMOTE], check=True
         )
         self.glab = []
-        self.reply = done(
-            json.dumps(
-                [
-                    {
-                        "id": 2,
-                        "lists": lists(
-                            (0, label("Todo")), (1, label("Doing")), (2, label("QA"))
-                        ),
-                    }
-                ]
-            )
+        self.host = Host([TEAM], ["Todo", "Doing", "QA"])
+        self.client = self.enterContext(
+            patch("git_flow.gitlab.Client", return_value=self.host)
         )
 
     def fake(self, argv, *args, **kwargs):
         if argv[0] == "glab":
             self.glab.append(argv)
-            return self.reply
+            raise AssertionError("glab")
         return RUN(argv, *args, **kwargs)
 
     def cli(self, *argv):
@@ -299,102 +553,77 @@ class SetupTests(unittest.TestCase):
             git_flow.main()
         return out.getvalue() + err.getvalue()
 
-    def test_imports_statuses_once_without_printing_the_remote(self):
+    def failed(self, code, *argv):
+        with self.assertRaises(SystemExit) as caught:
+            self.cli(*argv)
+        self.assertEqual(caught.exception.code, code)
+        return self.err.getvalue()
+
+    def test_setup_gitlab_configures_the_host_without_printing_the_remote(self):
         out = self.cli("--gitlab")
+        self.client.assert_called_once_with("gitlab.example.com", "group/sub/proj")
         self.assertEqual(
             json.loads(self.config.read_text(encoding="utf-8")),
-            {
-                "statuses": {
-                    "backlog": "Todo",
-                    "progress": "Doing",
-                    "review": "Doing",
-                    "ready": "QA",
-                    "done": "Closed",
-                }
-            },
+            {"gitlab": {"board": 4}, "statuses": TEAM_STATUSES},
         )
-        self.assertIn("the GitLab board", out)
-        self.assertEqual(
-            self.glab[0][:4], ["glab", "api", "--hostname", "gitlab.example.com"]
-        )
-        before = self.config.read_bytes()
-        out += self.cli("--gitlab")
-        self.assertEqual(self.config.read_bytes(), before)
-        self.assertIn("already set", out)
-        self.assertEqual(len(self.glab), 1)
-        for secret in (REMOTE, "group/sub", ENCODED, "glpat"):
+        self.assertTrue(self.agents.exists())
+        self.assertIn("GitLab board #4", out)
+        self.assertEqual(self.glab, [])
+        for secret in (REMOTE, "group/sub", ENCODED, "gitlab.example.com", "http"):
             self.assertNotIn(secret, out)
 
-    def test_glab_failure_keeps_defaults_and_succeeds(self):
-        self.reply = done("", 1)
-        out = self.cli("--gitlab")
+    def test_the_board_option_reaches_configure(self):
+        with patch("git_flow.configure_gitlab") as configure:
+            self.cli("--gitlab", "--board", "4")
+        configure.assert_called_once_with(self.host, self.root, board=4)
+
+    def test_board_needs_gitlab_and_a_positive_id(self):
+        for argv in (
+            ("--board", "4"),
+            ("--github", "--board", "4"),
+            ("--gitlab", "--board", "0"),
+            ("--gitlab", "--board", "x"),
+        ):
+            with self.subTest(argv=argv):
+                err = self.failed(2, *argv)
+                self.assertIn("usage:", err)
+                if "--gitlab" not in argv:
+                    self.assertIn("--board needs --gitlab", err)
+                else:
+                    self.assertIn("expected a positive board ID", err)
+                self.assertFalse(self.agents.exists())
+                self.client.assert_not_called()
+
+    def test_a_non_maintainer_is_refused_before_the_guidance(self):
+        self.host.level = 30
+        err = self.failed(1, "--gitlab")
+        self.assertEqual(err, f"error: {DENIED}\n")
+        self.assertEqual(self.host.calls, [("ACCESS",)])
+        self.assertFalse(self.agents.exists())
         self.assertFalse(self.config.exists())
-        self.assertIn("default statuses", out)
-        self.assertTrue((self.root / "AGENTS.md").exists())
-        self.assertNotIn(REMOTE, out)
-        self.assertNotIn("glpat", out)
 
-    def test_set_statuses_never_contact_gitlab(self):
-        for text in ('{"statuses": {}}', '{"statuses": {"progress": "Doing"}}'):
-            with self.subTest(text=text):
-                self.config.write_text(text, encoding="utf-8")
-                out = self.cli("--gitlab")
-                self.assertEqual(self.glab, [])
-                self.assertIn("already set", out)
-                self.assertEqual(self.config.read_text(encoding="utf-8"), text)
+    def test_a_remote_that_is_not_a_gitlab_project_is_refused_before_writes(self):
+        url = "https://oauth2:glpat-secret@gitlab.example.com/group/proj.git"
+        RUN(["git", "-C", str(self.root), "remote", "set-url", "origin", url])
+        err = self.failed(1, "--gitlab")
+        self.assertIn("Expected a GitLab SSH or HTTP(S) remote", err)
+        self.assertNotIn("glpat", err)
+        self.assertNotIn("gitlab.example.com", err)
+        self.client.assert_not_called()
+        self.assertFalse(self.agents.exists())
 
-    def test_a_configured_github_board_must_have_the_mapped_names(self):
-        text = '{"github": {"project": 5}}'
-        self.config.write_text(text, encoding="utf-8")
-        client = object()
-        missing = RuntimeError("Missing project Status options: Todo, Doing")
-        with (
-            patch("git_flow.github_client", return_value=client) as owner,
-            patch("git_flow.Board", side_effect=missing) as board,
-            self.assertRaises(SystemExit) as caught,
-        ):
-            self.cli("--gitlab")
-        self.assertEqual(caught.exception.code, 1)
-        self.assertIn(
-            "Missing project Status options: Todo, Doing", self.err.getvalue()
-        )
-        self.assertNotIn("usage:", self.err.getvalue())
-        self.assertEqual(self.config.read_text(encoding="utf-8"), text)
-        owner.assert_called_once_with(REMOTE)
-        mapped = {
-            "backlog": "Todo",
-            "progress": "Doing",
-            "review": "Doing",
-            "ready": "QA",
-            "done": "Closed",
-        }
-        board.assert_called_once_with(client, 5, lifecycle=True, statuses=mapped)
-        with (
-            patch("git_flow.github_client", return_value=client),
-            patch("git_flow.Board") as board,
-        ):
-            self.cli("--gitlab")
-        self.assertEqual(
-            json.loads(self.config.read_text(encoding="utf-8")),
-            {"github": {"project": 5}, "statuses": mapped},
-        )
-
-    def test_without_a_github_board_gitlab_import_never_contacts_github(self):
-        with patch("git_flow.github_client", side_effect=AssertionError("GitHub")):
-            self.cli("--gitlab")
-        self.assertIn("statuses", json.loads(self.config.read_text(encoding="utf-8")))
-
-    def test_plain_setup_does_not_call_glab(self):
+    def test_plain_setup_does_not_contact_gitlab(self):
         self.cli()
         self.assertEqual(self.glab, [])
+        self.client.assert_not_called()
+        self.assertFalse(self.config.exists())
 
     def test_gitlab_and_github_together_is_an_argparse_error(self):
-        with self.assertRaises(SystemExit) as caught:
-            self.cli("--gitlab", "--github")
-        self.assertEqual(caught.exception.code, 2)
-        self.assertIn("not allowed with", self.err.getvalue())
+        err = self.failed(2, "--gitlab", "--github")
+        self.assertIn("not allowed with", err)
         self.assertEqual(self.glab, [])
-        self.assertFalse((self.root / "AGENTS.md").exists())
+        self.client.assert_not_called()
+        self.assertFalse(self.agents.exists())
 
 
 if __name__ == "__main__":

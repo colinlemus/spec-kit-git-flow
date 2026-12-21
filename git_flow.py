@@ -20,6 +20,7 @@ from spec_kit_git_flow.github.client import Client
 from spec_kit_git_flow.github.issues import issues
 from spec_kit_git_flow.github.issues import sync as flow_sync
 from spec_kit_git_flow.github.setup_board import setup_board
+from spec_kit_git_flow.gitlab import board as gitlab_board
 from spec_kit_git_flow.gitlab.board import Board as GitLabBoard
 from spec_kit_git_flow.gitlab.issues import GitLabHost
 from spec_kit_git_flow.stages import DEFAULTS, DONE, READY, REVIEW
@@ -141,18 +142,23 @@ def _legacy_project(root):
     return number
 
 
-def write_github(root, number):
-    """Merge the github key into git-flow.json, keeping every other key."""
+def write_host(root, key, value):
+    """Merge one host key into git-flow.json, keeping every other key."""
     path = _linked(root, PATH)
     old = path.read_text(encoding="utf-8") if path.exists() else "{}"
     parse(old)
     data = json.loads(old)
-    data["github"] = {"project": number}
+    data[key] = value
     text = json.dumps(data, indent=2) + "\n"
     parse(text)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     print("Updated", PATH)
+
+
+def write_github(root, number):
+    """Merge the github key into git-flow.json, keeping every other key."""
+    write_host(root, "github", {"project": number})
 
 
 def _shown(name):
@@ -223,33 +229,6 @@ def import_statuses(root, columns, source):
         print(f"  {row}")
     print("Review and commit them; later runs use these names without the host.")
     return True
-
-
-def import_gitlab(root):
-    """Import the GitLab board's columns as statuses once, read-only through glab."""
-    source = "the GitLab board"
-    data = _settings(root)
-    if "statuses" in data:
-        print(f"Statuses are already set in {PATH}; not importing {source}.")
-        return False
-    settings = load(root)
-    url = Git(root, settings.remote).url()
-    columns, reason = gitlab.columns(url)
-    if columns is None:
-        print(f"Keeping the default statuses; {reason}.")
-        return False
-    imported = _imported(data, columns)
-    if imported is not None and settings.github is not None:
-        try:
-            Board(
-                github_client(url),
-                settings.github,
-                lifecycle=True,
-                statuses=imported[0],
-            )
-        except RuntimeError as e:
-            raise RuntimeError(f"Not importing {source}: {e}") from None
-    return import_statuses(root, columns, source)
 
 
 def setup(root):
@@ -370,9 +349,21 @@ def _project_option(text):
     return int(text)
 
 
+def _board_option(text):
+    """Parse --board as a positive GitLab board ID."""
+    if not (text.isascii() and text.isdecimal()) or int(text) < 1:
+        raise argparse.ArgumentTypeError("expected a positive board ID")
+    return int(text)
+
+
 def configure(client, root, project=None):
     path = _linked(root, PATH)
     config = load(root)
+    if config.gitlab is not None:
+        raise ValueError(
+            f"Configure one host: {PATH} names GitLab board {config.gitlab}; "
+            "remove the gitlab key by hand to switch hosts"
+        )
     number = config.github
     configured = number is not None
     migrated = False
@@ -417,6 +408,47 @@ def configure(client, root, project=None):
             f"Copied {VARIABLE} into {PATH}. After it merges you can delete the "
             f"{VARIABLE} variable and SPECKIT_PROJECT_TOKEN secret and disable Actions."
         )
+
+
+def configure_gitlab(client, root, board=None):
+    """Set up the GitLab board, record it and import its statuses once."""
+    data = _settings(root)
+    config = load(root)
+    if config.github is not None:
+        raise ValueError(
+            f"Configure one host: {PATH} names GitHub project {config.github}; "
+            "remove the github key by hand to switch hosts"
+        )
+    number = config.gitlab
+    configured = number is not None
+    if board is not None and configured and number != board:
+        raise ValueError(
+            f"{PATH} names GitLab board {number}; refusing to switch to board "
+            f"{board}. Edit {PATH} by hand to change boards"
+        )
+    client.require_maintainer()
+    if not configured:
+        number = gitlab_board.setup_board(client, config.statuses, board)
+    statuses, columns = config.statuses, None
+    if "statuses" not in data:
+        columns = gitlab_board.columns(client, number)
+        imported = _imported({}, columns)
+        if imported is not None:
+            statuses = imported[0]
+    gitlab_board.Board(client, number, statuses).load()
+    if not configured:
+        write_host(root, "gitlab", {"board": number})
+    if columns is not None:
+        import_statuses(root, columns, f"GitLab board #{number}")
+    if not any(
+        isinstance(row, dict)
+        and isinstance(row.get("name"), str)
+        and row["name"].casefold() == "speckit"
+        for row in client.pages("labels")
+    ):
+        client.post("labels", {"name": "speckit", "color": "#1864AB"})
+    print(f"GitLab board #{number}")
+    print(f"Review and commit {PATH}; sync reads it from main.")
 
 
 def missing_branches(tasks, branches, exclude=()):
@@ -582,7 +614,7 @@ def parser():
     commands = parser.add_subparsers(dest="command", required=True)
     setup_command = commands.add_parser(
         "setup",
-        help="add the guidance; optionally configure GitHub or import GitLab statuses",
+        help="add the guidance; optionally configure the GitHub or GitLab host",
     )
     hosts = setup_command.add_mutually_exclusive_group()
     hosts.add_argument(
@@ -593,13 +625,20 @@ def parser():
     hosts.add_argument(
         "--gitlab",
         action="store_true",
-        help="import the GitLab board's column names as statuses once, via glab",
+        help="create or adopt the project's GitLab issue board and import its "
+        "statuses once, via glab",
     )
     setup_command.add_argument(
         "--project",
         type=_project_option,
         metavar="N",
         help="adopt the existing private GitHub project N (needs --github)",
+    )
+    setup_command.add_argument(
+        "--board",
+        type=_board_option,
+        metavar="ID",
+        help="adopt the existing GitLab board ID (needs --gitlab)",
     )
     commands.add_parser(
         "publish", help="preview the active feature's tasks and branches offline"
@@ -621,6 +660,8 @@ def main():
     args = command_line.parse_args()
     if getattr(args, "project", None) is not None and not args.github:
         command_line.error("--project needs --github")
+    if getattr(args, "board", None) is not None and not args.gitlab:
+        command_line.error("--board needs --gitlab")
     root = Path.cwd()
     try:
         if not (root / ".specify").is_dir() or (root / ".specify").is_symlink():
@@ -640,11 +681,14 @@ def main():
         client = None
         if args.github:
             client = github_client(Git(root, load(root).remote).url())
+        if args.gitlab:
+            client = gitlab.Client(*gitlab.project(Git(root, load(root).remote).url()))
+            client.require_maintainer()
         setup(root)
-        if client is not None:
+        if args.github:
             configure(client, root, project=args.project)
         if args.gitlab:
-            import_gitlab(root)
+            configure_gitlab(client, root, board=args.board)
     except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
         command_line.exit(1, f"error: {e}\n")
 
