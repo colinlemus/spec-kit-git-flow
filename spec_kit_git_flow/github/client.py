@@ -13,12 +13,17 @@ else map(select(has("pull_request") | not)
     | {id, number, node_id, state, title, body, labels, user: {login: .user.login}})
 end | @json
 """
+_NAME = r"(?!\.{1,2}$)[A-Za-z0-9_.-]{1,100}"
+
+
+class NotFound(RuntimeError):
+    """GitHub answered 404 for the requested resource."""
 
 
 class Client:
     def __init__(self, repo: str, token: str | None = None):
         if not isinstance(repo, str) or not re.fullmatch(
-            r"[A-Za-z0-9][A-Za-z0-9_-]{0,38}/(?!\.{1,2}$)[A-Za-z0-9_.-]{1,100}", repo
+            r"[A-Za-z0-9][A-Za-z0-9_-]{0,38}/" + _NAME, repo
         ):
             raise ValueError("Expected GitHub repository in owner/name format")
         if token is not None and (
@@ -29,6 +34,8 @@ class Client:
         self.owner, self.name = repo.split("/")
         self._token = token
         self._next_write = 0.0
+        self._id = None
+        self._aliases = {}
 
     def _endpoint(self, path: str) -> str:
         if (
@@ -53,6 +60,30 @@ class Client:
         if not isinstance(login, str) or not login:
             raise RuntimeError("GitHub did not return the signed-in user")
         return login
+
+    def same_repository(self, name: str) -> bool:
+        """Return whether this owner's repository name resolves to this repository."""
+        if not isinstance(name, str) or not re.fullmatch(_NAME, name):
+            return False
+        key = name.lower()
+        if key == self.name.lower():
+            return True
+        if key not in self._aliases:
+            try:
+                other = self._repository_id(key)
+            except NotFound:
+                other = None
+            if other is not None and self._id is None:
+                self._id = self._repository_id(self.name)
+            self._aliases[key] = other is not None and other == self._id
+        return self._aliases[key]
+
+    def _repository_id(self, name: str) -> int:
+        data = self._api("GET", f"repos/{self.owner}/{name}")
+        found = data.get("id") if isinstance(data, dict) else None
+        if type(found) is not int:
+            raise RuntimeError("GitHub did not return a repository id")
+        return found
 
     def pages(self, path: str) -> Iterator[dict]:
         return self._pages(path)
@@ -128,6 +159,8 @@ class Client:
                 status = re.search(r"\bHTTP [0-9]{3}\b", result.stderr)
                 reason = status[0] if status else f"gh exit {result.returncode}"
                 failure = f"GitHub API {method} failed ({reason})"
+                if reason == "HTTP 404":
+                    raise NotFound(f"{failure}; check authentication and permissions")
                 if reason not in {"HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504"}:
                     raise RuntimeError(
                         f"{failure}; check authentication and permissions"

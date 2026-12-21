@@ -80,6 +80,69 @@ class ClientTests(unittest.TestCase):
             with self.subTest(stdout=stdout), self.assertRaises(RuntimeError):
                 self.client.login()
 
+    def test_same_repository_follows_renames_once_per_name(self):
+        found = {
+            "repos/my-org/.github": '{"id": 7, "name": ".github"}',
+            "repos/my-org/old": '{"id": 7, "name": ".github"}',
+            "repos/my-org/other": '{"id": 8, "name": "other"}',
+        }
+
+        def respond(args, **kwargs):
+            if args[-1] in found:
+                return subprocess.CompletedProcess([], 0, found[args[-1]], "")
+            return http_failure(404)
+
+        self.run.side_effect = respond
+        for _ in range(2):
+            self.assertTrue(self.client.same_repository("old"))
+            self.assertTrue(self.client.same_repository("OLD"))
+            self.assertFalse(self.client.same_repository("other"))
+            self.assertFalse(self.client.same_repository("gone"))
+            self.assertTrue(self.client.same_repository(".GitHub"))
+        self.assertEqual(
+            [c.args[0][-1] for c in self.run.call_args_list],
+            [
+                "repos/my-org/old",
+                "repos/my-org/.github",
+                "repos/my-org/other",
+                "repos/my-org/gone",
+            ],
+        )
+        for args in (c.args[0] for c in self.run.call_args_list):
+            self.assertEqual(args[args.index("--method") + 1], "GET")
+            self.assertNotIn("--input", args)
+
+    def test_same_repository_never_queries_invalid_names(self):
+        for name in (None, "", ".", "..", "a/b", "a?b", "a\n", "x" * 101, "../x"):
+            with self.subTest(name=name):
+                self.assertFalse(self.client.same_repository(name))
+        self.run.assert_not_called()
+
+    @patch("spec_kit_git_flow.github.client.time.sleep")
+    def test_same_repository_only_treats_missing_names_as_foreign(self, sleep):
+        for failure in (http_failure(403), http_failure(401)):
+            self.run.reset_mock(side_effect=True)
+            self.run.return_value = failure
+            with self.assertRaisesRegex(RuntimeError, "HTTP 40") as error:
+                Client("a/b", "secret-token").same_repository("old")
+            self.assertNotIn("secret-token", str(error.exception))
+            self.run.assert_called_once()
+        self.run.return_value = http_failure(503)
+        with self.assertRaisesRegex(RuntimeError, "503"):
+            Client("a/b").same_repository("old")
+        self.run.reset_mock(return_value=True)
+        self.run.side_effect = [
+            subprocess.CompletedProcess([], 0, '{"id": 7}', ""),
+            http_failure(404),
+        ]
+        with self.assertRaisesRegex(RuntimeError, "404"):
+            Client("a/b").same_repository("old")
+        for stdout in ('{"id": "7"}', '{"id": true}', "[]"):
+            self.run.side_effect = None
+            self.run.return_value = subprocess.CompletedProcess([], 0, stdout, "")
+            with self.subTest(stdout=stdout), self.assertRaises(RuntimeError):
+                Client("a/b").same_repository("old")
+
     def test_pages_preserve_query_and_flatten_objects(self):
         self.run.return_value.stdout = '[[{"id":1}],[],[{"id":2}]]'
         path = "/pulls?state=all&head=owner:task%2F001-T001"

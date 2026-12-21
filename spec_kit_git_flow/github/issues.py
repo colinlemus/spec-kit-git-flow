@@ -10,6 +10,10 @@ BODY_LINK = re.compile(r"\]\(([^\s)]+)(\))?")
 LABEL = "speckit"
 
 
+def _marker(client, key):
+    return f"<!-- {client.name.lower()}-spec-task:{key} -->"
+
+
 def issue_key(client, issue):
     login = (issue.get("user") or {}).get("login") or ""
     if "pull_request" in issue or login.lower() not in (
@@ -20,9 +24,10 @@ def issue_key(client, issue):
     markers = MARK.findall(issue.get("body") or "")
     if len(markers) > 1:
         raise ValueError("Multiple task markers in one issue")
-    if markers and markers[0][0] == client.name.lower():
-        _, spec, code = markers[0]
-        return f"{spec}:{code}"
+    if markers:
+        name, spec, code = markers[0]
+        if name == client.name.lower() or client.same_repository(name):
+            return f"{spec}:{code}"
     if re.match(r"^\[[0-9]{3,} [A-Z][0-9]{2,}\]", issue.get("title") or ""):
         raise ValueError(f"Missing repository task marker on #{issue['number']}")
     return None
@@ -73,6 +78,11 @@ def update(client, issue, task, section):
             + body.rstrip()
             + "\n\n</details>"
         )
+    marker = MARK.search(new)
+    name = marker[1] if marker else client.name.lower()
+    if name != client.name.lower() and client.same_repository(name):
+        current = _marker(client, f"{marker[2]}:{marker[3]}")
+        new = new[: marker.start()] + current + new[marker.end() :]
     changes = {}
     if body != new:
         changes["body"] = new
@@ -98,7 +108,7 @@ def sync(client, board, tasks, known=None, statuses=None):
         issue = known.get(task.key)
         section = render(client.repo, task)
         if issue is None:
-            marker = f"<!-- {client.name.lower()}-spec-task:{task.key} -->"
+            marker = _marker(client, task.key)
             issue = client.rest(
                 "POST",
                 "/issues",
