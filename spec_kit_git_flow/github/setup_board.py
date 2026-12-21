@@ -1,6 +1,6 @@
 import argparse
 
-from .board import STATUSES
+from ..stages import names
 from .client import Client
 
 _PROJECTS = """query($login: String!, $name: String!, $after: String) {
@@ -65,15 +65,18 @@ def _private_project(project):
     return project
 
 
-def _create(client, owner, repo, title):
+def _create(client, owner, repo, title, wanted):
     data = client.graphql(_CREATE, owner=owner, repo=repo, title=title)
     project = _private_project((data.get("createProjectV2") or {}).get("projectV2"))
     field = project.get("field")
     if not field:
         raise RuntimeError("New project has no single-select Status field")
     existing = {o["name"].casefold(): o["id"] for o in field["options"]}
+    styles = {}
+    for name, style in zip(wanted, _STYLES, strict=True):
+        styles.setdefault(name, style)
     options = []
-    for name, (color, description) in zip(STATUSES, _STYLES, strict=True):
+    for name, (color, description) in styles.items():
         option = {"name": name, "color": color, "description": description}
         if name.casefold() in existing:
             option["id"] = existing[name.casefold()]
@@ -83,7 +86,9 @@ def _create(client, owner, repo, title):
     return project["id"]
 
 
-def setup_board(client: Client) -> int:
+def setup_board(client: Client, statuses=None) -> int:
+    """Create or verify the titled board with an option for each configured name."""
+    wanted = tuple(names(statuses).values())
     title = f"{client.name.upper()} · Spec Kit GitHub Flow"
     titles = {title.casefold(), f"{client.name} Spec Tasks".casefold()}
     matches = []
@@ -108,13 +113,15 @@ def setup_board(client: Client) -> int:
     if len(matches) > 1:
         raise RuntimeError(f"Multiple projects named {title}; refusing to choose")
     project_id = (
-        matches[0] if matches else _create(client, user["id"], repo["id"], title)
+        matches[0]
+        if matches
+        else _create(client, user["id"], repo["id"], title, wanted)
     )
     project = _private_project(client.graphql(_CHECK, project=project_id).get("node"))
     options = (project.get("field") or {}).get("options", [])
     if (
         project["title"].casefold() not in titles
-        or not set(STATUSES).issubset(o["name"] for o in options)
+        or not set(wanted).issubset(o["name"] for o in options)
         or not any(r["id"] == repo["id"] for r in project["repositories"]["nodes"])
         or not any(v["layout"] == "BOARD_LAYOUT" for v in project["views"]["nodes"])
     ):

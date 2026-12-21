@@ -23,6 +23,17 @@ _PROJECT = """query($login: String!, $number: Int!, $after: String) {
   }
 }"""
 
+_OPTIONS = """query($login: String!, $number: Int!) {
+  user(login: $login) {
+    projectV2(number: $number) {
+      public closed
+      field(name: "Status") {
+        ... on ProjectV2SingleSelectField { options { name } }
+      }
+    }
+  }
+}"""
+
 _MEMBERSHIPS = """query($issue: ID!, $after: String) {
   node(id: $issue) {
     ... on Issue {
@@ -98,6 +109,24 @@ def _page(connection, seen):
     return nodes, cursor
 
 
+def _private(project, number):
+    if (
+        not project
+        or project.get("public") is not False
+        or project.get("closed") is not False
+    ):
+        raise RuntimeError(f"Expected an accessible, private, open project #{number}")
+    return project
+
+
+def status_options(client, number: int) -> list[str]:
+    """Return the Status option names of the owner's private project in board order."""
+    data = client.graphql(_OPTIONS, login=client.owner, number=number)
+    project = _private((data.get("user") or {}).get("projectV2"), number)
+    options = (project.get("field") or {}).get("options") or []
+    return [o["name"] for o in options if isinstance(o.get("name"), str)]
+
+
 class Board:
     """Lifecycle mode loads one page and looks up missing issues on demand."""
 
@@ -122,15 +151,7 @@ class Board:
         data = self.client.graphql(
             _PROJECT, login=self.client.owner, number=self._number, after=after
         )
-        project = (data.get("user") or {}).get("projectV2")
-        if (
-            not project
-            or project.get("public") is not False
-            or project.get("closed") is not False
-        ):
-            raise RuntimeError(
-                f"Expected an accessible, private, open project #{self._number}"
-            )
+        project = _private((data.get("user") or {}).get("projectV2"), self._number)
         project_id = _node_id(project)
         field = project.get("field") or {}
         options = {
