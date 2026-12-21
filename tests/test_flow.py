@@ -167,7 +167,7 @@ class Flow(unittest.TestCase):
             f"- [ ] T001 {literal}[doc](doc.md) [nested](a(b)c) [tail](open",
         )
         folder = "https://github.com/demo/tools/blob/main/specs/001-search/"
-        with patch("spec_kit_git_flow.github.issues.urljoin", wraps=urljoin) as join:
+        with patch("spec_kit_git_flow.tracker.urljoin", wraps=urljoin) as join:
             sync(self.git, None, tasks)
         self.assertEqual(
             join.call_args_list, [call(folder, "doc.md"), call(folder, "a(b")]
@@ -185,7 +185,7 @@ class Flow(unittest.TestCase):
         issue = self.git.add_issue("demo", body="<!-- tools-spec-task:001:T001 -->")
         issue["state"] = "closed"
         tasks = parse("001-search", "- [ ] T001 Closed\n- [x] T002 Done")
-        with patch("spec_kit_git_flow.github.issues.render") as render:
+        with patch("spec_kit_git_flow.tracker.render") as render:
             sync(self.git, self.board, tasks)
         render.assert_not_called()
         self.assertFalse(self.git.writes)
@@ -245,6 +245,58 @@ class Flow(unittest.TestCase):
         self.assertIn("Revised", issue["body"])
         self.assertIn("Handwritten note.", issue["body"])
         self.assertEqual(issue["title"], "[001 T001] Custom")
+
+    def test_checked_task_closes_its_open_issue_and_card_once(self):
+        sync(self.git, self.board, self.tasks)
+        self.board.cards["I1"] = "Ready for Testing"
+        done = parse(
+            "001-search",
+            "- [x] T001 Find\n- [ ] T002 Display (depends on T001)\n- [x] T003 Done",
+        )
+        done += parse("002-index", "- [ ] T001 Index")
+        self.git.writes.clear()
+        with patch("builtins.print"):
+            sync(self.git, self.board, done)
+        self.assertEqual(
+            self.git.writes, [("POST", "/issues/1/comments"), ("PATCH", "/issues/1")]
+        )
+        self.assertEqual(
+            self.git.comments, [{"body": "Done on main · Spec Kit task 001:T001"}]
+        )
+        self.assertEqual(self.git.data[0]["state"], "closed")
+        self.assertEqual(self.git.data[0]["state_reason"], "completed")
+        self.assertEqual(self.board.cards["I1"], "Done")
+        self.git.writes.clear()
+        self.board.reset_mock()
+        sync(self.git, self.board, done)
+        self.assertFalse(self.git.writes)
+        self.assertNotIn(call.set_status("I1", "Done"), self.board.mock_calls)
+
+    def test_close_after_a_lost_patch_does_not_repeat_the_comment(self):
+        sync(self.git, None, self.tasks)
+        note = {"body": "Done on main · Spec Kit task 001:T001"}
+        self.git.comments.append(note)
+        self.git.writes.clear()
+        done = parse(
+            "001-search", "- [x] T001 Find\n- [ ] T002 Display (depends on T001)"
+        )
+        sync(self.git, None, done + self.tasks[3:])
+        self.assertEqual(self.git.writes, [("PATCH", "/issues/1")])
+        self.assertEqual(self.git.comments, [note])
+
+    def test_checked_tasks_with_closed_issues_are_not_touched(self):
+        sync(self.git, self.board, self.tasks)
+        for issue in self.git.data:
+            issue["state"] = "closed"
+        done = parse(
+            "001-search",
+            "- [x] T001 Find\n- [x] T002 Display (depends on T001)\n- [x] T003 Done",
+        )
+        self.git.writes.clear()
+        self.board.reset_mock()
+        sync(self.git, self.board, done + parse("002-index", "- [x] T001 Index"))
+        self.assertFalse(self.git.writes)
+        self.assertFalse(self.board.load_remaining.called)
 
     def test_closed_is_not_reopened(self):
         sync(self.git, self.board, self.tasks)
@@ -316,11 +368,11 @@ class Flow(unittest.TestCase):
         sync(self.git, None, self.tasks)
         self.assertEqual(self.git.writes, [("PATCH", "/issues/1")])
         self.assertEqual(issue["body"], current)
-        self.assertEqual(self.git.lookups, ["old-tools"] * 2)
+        self.assertEqual(self.git.lookups, ["old-tools"])
         self.git.writes.clear()
         sync(self.git, None, self.tasks)
         self.assertFalse(self.git.writes)
-        self.assertEqual(self.git.lookups, ["old-tools"] * 2)
+        self.assertEqual(self.git.lookups, ["old-tools"])
 
     def test_former_name_import_matches_a_current_name_import(self):
         bodies = []
