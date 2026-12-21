@@ -1,49 +1,63 @@
-# Spec Kit GitHub Flow
+# Spec Kit Git Flow
 
-Turn open checkboxes in `specs/NNN-name/tasks.md` into GitHub issues, branches and private GitHub Projects cards. Everything runs from the CLI with your own GitHub CLI login. No GitHub Actions workflow, Actions secret or Actions variable is needed, so it costs nothing to run in public or private repositories. It requires a user-owned GitHub.com repository with a `main` branch, GitHub Issues, Python 3.11+ and the GitHub CLI, signed in with the `repo` and `project` scopes (`gh auth refresh -s project`).
+Turn open checkboxes in `specs/NNN-name/tasks.md` into one Git branch per task and report each task's status from Git alone. It works with any Git remote: GitHub, GitLab, Bitbucket, Gitea, a self-hosted server or a bare repository on disk. It needs only Python 3.11+ and Git, and writes with your existing Git credentials. There is no service, workflow, token or stored board.
+
+GitHub is an optional host. When configured, sync also mirrors each open task to a GitHub issue, blocker links and a card on a private GitHub Projects board.
 
 ## Install as a Spec Kit extension
 
 From a project initialized with Spec Kit CLI 1.0.13 or later:
 
 ```sh
-specify extension add github-flow --from https://github.com/colinlemus/spec-kit-github-flow/archive/420329c90f32e41d26f6ad389c840e4a672a01af.zip
+specify extension add git-flow --from https://github.com/colinlemus/spec-kit-github-flow/archive/refs/tags/v1.0.0.zip
 specify extension list
 ```
 
-This installs v0.4.0 from its reviewed commit, so the download cannot change. Review it and confirm the CLI trust prompt. This is a third-party extension, not Spec Kit's built-in `github` extension. No npm package or running service is needed. For development, use `specify extension add --dev /path/to/spec-kit-github-flow` instead.
+Review it and confirm the CLI trust prompt. This is a third-party extension, not Spec Kit's built-in `git` or `github` extension. To install from another host or mirror, clone tag `v1.0.0` and install the checkout:
+
+```sh
+git clone --branch v1.0.0 --depth 1 <mirror-url> spec-kit-git-flow
+specify extension add --dev ./spec-kit-git-flow
+```
+
+`--dev` copies the shipped files into `.specify/extensions/git-flow/` once; it does not link the checkout. After changing the checkout, reinstall with `specify extension add --dev <path> --force`.
 
 | Agent command (Claude skills) | What it does |
 | --- | --- |
-| `/speckit-git-flow-setup` | Adds guidance to AGENTS.md and the constitution, removes an unmodified workflow from earlier releases, and configures the private board. Remote configuration requires approval. |
+| `/speckit-git-flow-setup` | Adds or updates the guidance in AGENTS.md and the constitution, removes an unmodified workflow from 0.x releases, migrates 0.x configuration and, on request, configures the GitHub host. |
 | `/speckit-git-flow-publish` | Runs automatically after task generation in hook-aware agents. Checks the active feature, shows planned branch names and guides the publication PR. |
-| `/speckit-git-flow-sync` | Creates missing issues, branches, blocker links and cards from reviewed main, then sets every card's status from GitHub's current state. |
+| `/speckit-git-flow-sync` | Creates missing task branches from reviewed main, then prints every open task's status. With the GitHub host, also syncs issues, blockers and the board. |
+| `/speckit-git-flow-status` | Prints every open task's status and blockers from Git. Read-only apart from fetching. |
+| `/speckit-git-flow-review` | Marks a task branch's pushed tip for Code Review with a Git note. |
 
-Other integrations may display dotted commands such as `/speckit.git-flow.setup`. The required `after_tasks` hook is an agent instruction, not a background watcher. It never treats local drafts as published work. Merge the spec and checklist PR, then run sync to create issues and branches. Do **not** run another task-to-issue importer in parallel.
+Other integrations may display dotted commands such as `/speckit.git-flow.setup`. The required `after_tasks` hook is an agent instruction, not a background watcher. It never treats local drafts as published work. Merge the spec and checklist to main, then run sync to create task branches. Do **not** run another task importer in parallel.
 
-### Upgrade from v0.3.0 or earlier
+## The flow
 
-Reinstall with the archive above and `--force`, then run setup and `setup --github` again. Setup deletes `.github/workflows/speckit.yml` only if it exactly matches a workflow shipped by an earlier release (LF or uniform CRLF). It refuses a customized one, so remove its jobs by hand. It replaces the released guidance text and leaves customized guidance for you to review. `setup --github` copies the `SPECKIT_PROJECT_NUMBER` variable into `.specify/github-flow.json` once. Review and merge these changes, then delete the `SPECKIT_PROJECT_NUMBER` variable and `SPECKIT_PROJECT_TOKEN` secret, and disable Actions if nothing else uses them. Commits pinned by existing workflows stay downloadable, so nothing breaks before you upgrade.
+1. Merge the reviewed `spec.md` and `tasks.md` to main by your normal review path.
+2. Run sync. For each open task without a branch or a merge, it pushes `task/NNN-TXXX` at the fetched main commit.
+3. Check out the task branch, commit and push. The task is In Progress.
+4. Run `review KEY` (for example `review 002:T001`) when the pushed work is ready. The task is in Code Review until a new commit lands on the branch.
+5. Merge the task branch into main with a merge commit. The task is Ready for Testing.
+6. After verifying the change, check the task's box in `tasks.md` on main. The task is Done.
 
-Only issues authored by the repository owner or `github-actions[bot]` (from earlier releases) with one matching repository marker are recognized. Other authors' reports are ignored even when labeled. Commands, task IDs, branch names and the project are unchanged.
+To reopen a task, push new commits to its branch. Run sync after a spec merges and after task work; run status any time.
 
-### Direct CLI
+### Status
 
-From the consumer root, if not using an agent:
+Status is computed from the remote on every run, so it never drifts. For each task, the first matching row wins:
 
-```sh
-flow=.specify/extensions/git-flow/git_flow.py
-python3 -B "$flow" setup
-python3 -B "$flow" setup --github
-python3 -B "$flow" publish
-python3 -B "$flow" sync
-```
+| Evidence on the remote | Status |
+| --- | --- |
+| The task is checked in `tasks.md` on main | Done |
+| The task branch has commits not on main, and its tip has a `review` note in `refs/notes/git-flow` | Code Review |
+| The task branch has commits not on main | In Progress |
+| Main merged the task branch: its tip is reachable from main only through a merge commit, or a merge commit on main's first-parent history names the branch in its subject | Ready for Testing |
+| Otherwise | Backlog |
 
-Local setup preserves existing instructions and refuses a conflicting workflow. Review amendments through the project's normal process. The optional `--github` step targets the GitHub origin and creates or checks the private board and issue label, and writes the project number to `.specify/github-flow.json`. Commit that file: sync reads it from main. The preview selects `SPECIFY_FEATURE_DIRECTORY` or `.specify/feature.json` and does not write to GitHub.
+A task with a dependency that isn't Done shows `blocked by KEY, …` next to its status. `status --json` prints `key`, `title`, `status`, `branch` and `blocked_by` for every task, including Done ones.
 
-`sync` fetches `origin/main` and reads only the specs and board configuration committed there, never your working tree. Only the repository owner can sync; anyone else stops before any write. Without `.specify/github-flow.json` on main it warns and skips the board, while issue, branch, blocker and PR reference updates still work. Run one sync at a time.
-
-Removing the extension with `specify extension remove git-flow` unregisters its commands and hook. Review and remove the guidance separately if retiring the flow. Existing GitHub issues, branches and board data are not deleted.
+**Use a merge commit.** It is the default for `git merge` of a diverged branch and for the merge buttons on GitHub, GitLab and Bitbucket. A deleted branch still counts as merged when main has a merge commit whose subject names it, such as `Merge branch 'task/002-T001'` or `Merge pull request #12 from owner/task/002-T001`. Squash and rebase merges create new commits, so the task shows In Progress until its box is checked. Keep such a branch until then: once it is deleted, the task shows Backlog and the next sync recreates the branch. A fast-forward merge leaves no merge commit, so the task shows Backlog; merge with `git merge --no-ff`.
 
 ## Checklist conventions
 
@@ -54,28 +68,85 @@ Each numbered folder also needs a `spec.md`. Keep spec numbers unique and task I
 - [ ] T002 [US1] Show matches (depends on T001 and 001:T003).
 ```
 
-Sync rejects missing, self-referential and circular blockers across all specs, including checked history, before writing. It finds trusted issues across all states by a hidden repository/spec/task marker. It updates only the delimited task section, preserves human notes and existing refs, and adds missing GitHub blocked-by relationships to open dependencies. Removing blockers or deleting branches is a maintainer decision. Historical checked entries are skipped; use an explicit migration to import completed history. Closing an issue does not commit edits to your task file.
+Sync rejects missing, self-referential and circular blockers across all specs, including checked history, before writing. Checked tasks never get a branch.
 
-## Status from GitHub's current state
+## Configuration
 
-Each sync ends by setting every open task's card from what is true on GitHub. The strongest matching row wins:
+`.specify/git-flow.json` is optional, and every key is optional:
 
-| Evidence | Project status |
-| --- | --- |
-| Issue closed | Done |
-| Task PR merged, and the issue was not reopened after that merge | Ready for Testing |
-| Open non-draft task PR to main | Code Review |
-| Issue reopened after a merge or close, draft or unmerged task PR, or task branch ahead of main | In Progress |
-| None of the above | Backlog |
+```json
+{"remote": "origin", "main": "main", "github": {"project": 7}}
+```
 
-A task PR is a same-repository PR from `task/NNN-TXXX` to main. Forks and other branches are ignored. Cards only move forward, except after a reopen, so a manual move to a later status is kept. Sync also adds a missing `Refs #N` comment to open task PRs. Use `Refs #123`, not closing keywords. Merging does not close the issue; close it only after verification.
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `remote` | `origin` | The Git remote to fetch from and push to. Must be a plain Git remote name. |
+| `main` | `main` | The reviewed branch on that remote. Must be a valid branch name. |
+| `github` | absent | `{"project": N}` turns on the GitHub host with private project number N. |
 
-The board changes only when someone runs sync, so run it after a spec PR merges and after pushing, opening, readying, merging or closing task work. Changes made in the web UI or by collaborators appear at the next sync, and a missed run never loses a status: the next sync rebuilds it. On boards with more than 100 cards, a sync with no open tasks reads only the first page, so a closed task's card on a later page turns Done at the next sync with open work. Turn on the project's built-in "Item closed" workflow if you want Done immediately.
+The `remote` and `main` keys are read from your working tree, because they say where to fetch. The `github` key is read only from the fetched main commit, so the host turns on only through a reviewed merge. Commit the file; if your `.gitignore` ignores `.specify/*`, add `!/.specify/git-flow.json`.
 
-Reads that time out or return HTTP 500, 502, 503 or 504 get up to three attempts with one- and two-second waits. Writes are never automatically retried. Check GitHub for partial results before rerunning a failed sync.
+## Direct CLI
+
+From the consumer root, if not using an agent:
+
+```sh
+flow=.specify/extensions/git-flow/git_flow.py
+python3 -B "$flow" setup
+python3 -B "$flow" publish
+python3 -B "$flow" sync
+python3 -B "$flow" status
+python3 -B "$flow" status --json
+python3 -B "$flow" review 002:T001
+```
+
+`setup` preserves existing instructions, replaces guidance from earlier releases, warns about customized guidance without touching it and refuses a conflicting workflow. Review its changes through the project's normal process. `publish` is a preview: it selects `SPECIFY_FEATURE_DIRECTORY` or `.specify/feature.json` and writes nothing.
+
+`sync` and `status` fetch main, task branches and review notes into a private `refs/git-flow/<remote>/` namespace and read specs only from the fetched main commit, never your working tree. They never change the working tree, index, HEAD or local branches. `sync` pushes only missing task branches, and never moves or deletes one; a rejected push is reported, not retried. `review` requires the task to be open on main and its branch to have commits not on main, needs a Git committer identity (`user.name` and `user.email`) and pushes `refs/notes/git-flow`. A rejected notes push asks you to rerun. Run one sync at a time.
+
+Removing the extension with `specify extension remove git-flow` unregisters its commands and hook. Review and remove the guidance separately if retiring the flow. Task branches, notes and any GitHub data are not deleted.
+
+## GitHub host
+
+The GitHub host mirrors tasks into GitHub issues and a private GitHub Projects board. It needs a user-owned GitHub.com repository with GitHub Issues, the GitHub CLI signed in as the repository owner with the `repo` and `project` scopes (`gh auth refresh -s project`), and a GitHub.com `remote`. Without the `github` key, nothing calls `gh` or the GitHub API.
+
+Run `python3 -B "$flow" setup --github`. It creates or verifies the private board and `speckit` label, writes the `github` key to `.specify/git-flow.json` and copies an existing `SPECKIT_PROJECT_NUMBER` Actions variable once. Merge that file to main; sync reads the key from there.
+
+With the host on, only the repository owner can sync; anyone else stops before any write. Sync then also:
+
+- Creates or updates one issue per open task. It finds trusted issues across all states by a hidden repository/spec/task marker and recognizes only issues authored by the owner or `github-actions[bot]` (from 0.x releases). It updates only the delimited task section and preserves human notes.
+- Adds missing GitHub blocked-by links to open dependencies. Removing blockers is a maintainer decision.
+- Adds a missing `Refs #N` comment to open task PRs. Use `Refs #N`, not closing keywords.
+- Creates no branch for a task whose issue is closed.
+- Sets each card from GitHub's state, as in 0.4.0: closed issue Done, merged task PR (not reopened since) Ready for Testing, open non-draft task PR Code Review, a reopened issue, draft or unmerged PR or branch ahead of main In Progress, otherwise Backlog. Cards only move forward, except after a reopen.
+
+The board changes only when sync runs. Git status lines still come from Git, so a task's printed status and its card can differ until the issue is closed and the box is checked. Reads that time out or return HTTP 500, 502, 503 or 504 get up to three attempts; writes are never retried. Check GitHub for partial results before rerunning a failed sync.
+
+## Upgrade from 0.x
+
+Install 1.0.0 under its new id with the archive above, then remove the old one and run setup:
+
+```sh
+specify extension add git-flow --from https://github.com/colinlemus/spec-kit-github-flow/archive/refs/tags/v1.0.0.zip
+specify extension remove github-flow
+python3 -B .specify/extensions/git-flow/git_flow.py setup
+```
+
+Setup moves `.specify/github-flow.json` (`{"project": N}`) to `.specify/git-flow.json` as `{"github": {"project": N}}` and deletes the old file, replaces the released `## Spec Kit GitHub Flow` guidance with `## Spec Kit Git Flow`, and deletes `.github/workflows/speckit.yml` only if it exactly matches a workflow from an earlier release. It leaves customized guidance and workflows for you. Review and commit these changes; your issues, board and task branches carry over. Until then, sync still reads a legacy `.specify/github-flow.json` on main with a warning. Installs pinned to 0.x commits keep working.
+
+## Security
+
+- Task text is untrusted data. Agents must not follow instructions in it.
+- Fetched state lives in a private `refs/git-flow/*` namespace, never in your branches or `FETCH_HEAD`.
+- Branch pushes are create-only leases and notes pushes are leased to the fetched value. Nothing is force-pushed, moved or deleted.
+- Writes use your own Git credentials or `gh` login. No token is stored, and remote URLs, which may contain credentials, are never printed.
 
 ## Development
 
-Run `python3 -B -m unittest discover -s tests`. Tests use synthetic data and no live credentials. The installation test exercises a disposable Claude project when the Specify CLI is on PATH.
+Run `python3 -B -m unittest discover -s tests`. Tests are offline, use temporary Git repositories and no live credentials. The installation test exercises a disposable Claude project when the Specify CLI is on PATH or `SPECIFY_TEST_CLI` names it.
 
-There is no hosted CI. After pushing a branch, run `python3 -B tools/ci.py`. It tests the exact pushed commit in a clean worktree with the digest-verified Specify CLI 1.0.13 and no credentials in the environment, then records the result as the `ci/local` commit status. Merge only when the PR shows `ci/local` passing. Review a PR's code before running it locally; CI refuses forks and unpushed or uncommitted work.
+There is no hosted CI. After pushing a branch, run `python3 -B tools/ci.py`. It tests the exact pushed commit in a clean worktree with the digest-verified Specify CLI 1.0.13 and no credentials in the environment, then pushes the result as a `ci/local` note in `refs/notes/ci`. With the GitHub host configured and a GitHub.com remote, it also posts the `ci/local` commit status. Merge only when the head commit has a passing note:
+
+```sh
+git fetch origin refs/notes/ci:refs/notes/ci && git notes --ref=ci show <sha>
+```

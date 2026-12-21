@@ -15,8 +15,9 @@ GitHub account or network access beyond their Git remote.
 
 ## US1 — Publish task branches to any Git remote
 
-- `git_flow.py sync` fetches main from the configured remote into
-  `FETCH_HEAD`, reads `specs/` from that commit, never the working tree, and
+- `git_flow.py sync` fetches main, task branches and notes from the
+  configured remote into the private `refs/git-flow/<remote>/` namespace,
+  reads `specs/` from the fetched main commit, never the working tree, and
   validates the whole catalog before any write, as today.
 - For each open (unchecked) task without a branch or merge evidence (US2), it
   creates `task/NNN-TXXX` at the fetched main commit with
@@ -30,7 +31,8 @@ GitHub account or network access beyond their Git remote.
 - Configuration lives in a committed, reviewed `.specify/git-flow.json`.
   Every key is optional: `{"remote": "origin", "main": "main"}` are the
   defaults. Both values must be valid Git names (no option-like values).
-  Sync reads the configuration from fetched main. Setup writes it.
+  The `remote` and `main` keys come from the working tree, since they say
+  where to fetch; the `github` key comes from fetched main. Setup writes it.
 
 ## US2 — Status from Git alone
 

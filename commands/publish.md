@@ -9,10 +9,11 @@ open and checked counts, planned branch names and explicit dependencies.
 
 Follow AGENTS.md and the constitution. If the owner has authorized publication,
 commit only the reviewed spec.md and tasks.md for this feature on the spec
-branch, push it and open or update the publication PR to main. Reuse an
-existing PR. If approval or setup is missing, show the pending publication
-step and stop. Never merge, push to main, or run another task-to-issue importer.
+branch, push it and open or update the publication PR or merge request to main.
+Reuse an existing one. If approval or setup is missing, show the pending
+publication step and stop. Never merge, push to main, or run another
+task-to-issue importer.
 
-Only after merge, run the Spec Kit GitHub Flow sync command if the owner has
-authorized it, and report the matching issue and task branch links. Do not
-claim the preview created GitHub objects.
+Only after merge, run the Spec Kit Git Flow sync command if the owner has
+authorized it, and report the created task branches and statuses. Do not claim
+the preview created branches, issues or cards.
