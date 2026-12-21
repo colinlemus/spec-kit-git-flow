@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 
-from spec_kit_git_flow import gitlab
+from spec_kit_git_flow import gitlab, tracker
 from spec_kit_git_flow.catalog import branch, catalog, validate
 from spec_kit_git_flow.config import PATH, Config, load, parse
 from spec_kit_git_flow.git import Git
@@ -20,6 +20,8 @@ from spec_kit_git_flow.github.client import Client
 from spec_kit_git_flow.github.issues import issues
 from spec_kit_git_flow.github.issues import sync as flow_sync
 from spec_kit_git_flow.github.setup_board import setup_board
+from spec_kit_git_flow.gitlab.board import Board as GitLabBoard
+from spec_kit_git_flow.gitlab.issues import GitLabHost
 from spec_kit_git_flow.stages import DEFAULTS, DONE, READY, REVIEW
 from spec_kit_git_flow.state import derive, line, summary, warning
 from spec_kit_git_flow.workflow import describe, map_statuses
@@ -460,6 +462,14 @@ def github_project(git, sha, number):
     return number
 
 
+def gitlab_host(url):
+    """Return a Maintainer's client for the GitLab remote."""
+    host, path = gitlab.project(url)
+    client = gitlab.Client(host, path)
+    client.require_maintainer()
+    return client
+
+
 def sync(root):
     settings = load(root)
     git = Git(root, settings.remote, settings.main)
@@ -468,27 +478,36 @@ def sync(root):
         number, statuses = reviewed.github, reviewed.statuses
         tasks = catalog(specs)
         validate(tasks)
-        number = github_project(git, sha, number)
-        client = board = known = None
-        closed = set()
-        if number is not None:
-            client = github_client(git.url())
-            board = Board(client, number, lifecycle=True, statuses=statuses)
-            known = issues(client)
-            closed = {key for key, issue in known.items() if issue["state"] == "closed"}
+        client = board = known = host = None
+        if reviewed.gitlab is not None:
+            client = gitlab_host(git.url())
+            board = GitLabBoard(client, reviewed.gitlab, statuses)
+            board.load()
+            host = GitLabHost(client, settings.main)
+            known = host.issues()
+        else:
+            number = github_project(git, sha, number)
+            if number is not None:
+                client = github_client(git.url())
+                board = Board(client, number, lifecycle=True, statuses=statuses)
+                known = issues(client)
+        closed = {k for k, issue in (known or {}).items() if issue["state"] == "closed"}
         print(f"Syncing {settings.remote}/{settings.main} at {sha[:12]}")
         rows = derive(git, tasks, sha, statuses)
         merged = {row.key for row in rows if row.stage == READY}
         publish_branches(git, tasks, sha, closed | merged)
         print_status(rows, statuses)
-        if client is not None:
+        stages = {row.key: row.stage for row in rows}
+        if host is not None:
+            tracker.sync(host, board, tasks, statuses, stages, known=known)
+        elif client is not None:
             flow_sync(
                 client,
                 board,
                 tasks,
                 known,
                 statuses=statuses,
-                stages={row.key: row.stage for row in rows},
+                stages=stages,
                 main=settings.main,
             )
 

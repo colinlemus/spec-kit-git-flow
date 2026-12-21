@@ -981,3 +981,171 @@ class SyncTests(unittest.TestCase):
                 self.github.assert_not_called()
                 self.board.assert_not_called()
                 self.assert_no_github_writes()
+
+
+class GitLabSyncTests(unittest.TestCase):
+    """Sync runs the GitLab host when reviewed main configures its board."""
+
+    def setUp(self):
+        base = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.origin = base / "origin.git"
+        git(base, "init", "--quiet", "--bare", "-b", "main", str(self.origin))
+        self.root = base / "work"
+        git(base, "clone", "--quiet", str(self.origin), str(self.root))
+        self.feature = self.root / "specs/001-demo"
+        self.feature.mkdir(parents=True)
+        (self.feature / "spec.md").write_text("# Demo")
+        (self.root / ".specify").mkdir()
+        self.config = self.root / ".specify/git-flow.json"
+        self.legacy = self.root / ".specify/github-flow.json"
+        self.publish("- [ ] T001 Reviewed\n", '{"gitlab": {"board": 7}}\n')
+        self.url = "git@gitlab.example.com:group/demo.git"
+        self.enterContext(patch.object(Git, "url", side_effect=lambda: self.url))
+        self.order = []
+        self.client = Mock()
+        self.client.require_maintainer.side_effect = lambda: self.order.append(
+            "maintainer"
+        )
+        self.lab = self.enterContext(
+            patch("git_flow.gitlab.Client", return_value=self.client)
+        )
+        self.board = self.enterContext(patch("git_flow.GitLabBoard"))
+        self.board.return_value.load.side_effect = lambda: self.order.append("load")
+        self.host = self.enterContext(patch("git_flow.GitLabHost"))
+        self.known = {}
+        self.host.return_value.issues.side_effect = lambda: (
+            self.order.append("issues"),
+            self.known,
+        )[1]
+        self.tracker = self.enterContext(patch("spec_kit_git_flow.tracker.sync"))
+        self.github = self.enterContext(
+            patch("git_flow.Client", side_effect=AssertionError("github"))
+        )
+        self.github_board = self.enterContext(patch("git_flow.Board"))
+        self.github_issues = self.enterContext(patch("git_flow.issues"))
+        self.flow_sync = self.enterContext(patch("git_flow.flow_sync"))
+        self.output = self.enterContext(patch("builtins.print"))
+
+    def publish(self, tasks, config, legacy=None):
+        (self.feature / "tasks.md").write_text(tasks)
+        self.config.write_text(config)
+        if legacy is None:
+            self.legacy.unlink(missing_ok=True)
+        else:
+            self.legacy.write_text(legacy)
+        git(self.root, "add", "--all", ".")
+        git(self.root, "commit", "--quiet", "--allow-empty", "-m", "publish")
+        git(self.root, "push", "--quiet", "--force", "origin", "HEAD:main")
+
+    def task_branches(self):
+        return git(
+            self.origin, "for-each-ref", "--format=%(refname)", "refs/heads/task/"
+        ).split()
+
+    def assert_no_github(self):
+        self.github.assert_not_called()
+        self.github_board.assert_not_called()
+        self.github_issues.assert_not_called()
+        self.flow_sync.assert_not_called()
+
+    def assert_no_writes(self):
+        self.tracker.assert_not_called()
+        self.assertEqual(self.task_branches(), [])
+
+    def test_sync_selects_gitlab_from_reviewed_main(self):
+        self.config.write_text('{"github": {"project": 4}}\n')
+        flow.sync(self.root)
+        self.lab.assert_called_once_with("gitlab.example.com", "group/demo")
+        self.assertEqual(self.order, ["maintainer", "load", "issues"])
+        self.board.assert_called_once_with(self.client, 7, DEFAULTS)
+        self.host.assert_called_once_with(self.client, "main")
+        host, board, tasks, statuses, stages = self.tracker.call_args.args
+        self.assertIs(host, self.host.return_value)
+        self.assertIs(board, self.board.return_value)
+        self.assertEqual([t.text for t in tasks], ["Reviewed"])
+        self.assertEqual(statuses, DEFAULTS)
+        self.assertEqual(stages, {"001:T001": "backlog"})
+        self.assertIs(self.tracker.call_args.kwargs["known"], self.known)
+        self.assertEqual(self.task_branches(), ["refs/heads/task/001-T001"])
+        self.assert_no_github()
+        self.assertNotIn("gitlab.example.com", str(self.output.call_args_list))
+
+    def test_reviewed_statuses_and_main_reach_the_gitlab_host(self):
+        reviewed = {"review": "In Review"}
+        config = {"gitlab": {"board": 7}, "main": "main", "statuses": reviewed}
+        self.publish("- [ ] T001 Reviewed\n", json.dumps(config))
+        flow.sync(self.root)
+        expected = dict(DEFAULTS, **reviewed)
+        self.board.assert_called_once_with(self.client, 7, expected)
+        self.assertEqual(self.tracker.call_args.args[3], expected)
+
+    def test_tasks_with_closed_issues_get_no_branch(self):
+        self.publish(
+            "- [ ] T001 Closed\n- [ ] T002 Open\n- [ ] T003 New\n",
+            '{"gitlab": {"board": 7}}',
+        )
+        self.known = {"001:T001": {"state": "closed"}, "001:T002": {"state": "open"}}
+        flow.sync(self.root)
+        self.assertEqual(
+            self.task_branches(),
+            ["refs/heads/task/001-T002", "refs/heads/task/001-T003"],
+        )
+
+    def test_the_gitlab_key_wins_over_the_legacy_github_file(self):
+        self.publish("- [ ] T001 Reviewed\n", '{"gitlab": {"board": 7}}', "{}")
+        flow.sync(self.root)
+        self.tracker.assert_called_once()
+        self.assert_no_github()
+        self.assertNotIn("deprecated", str(self.output.call_args_list))
+
+    def test_invalid_remotes_stop_before_any_write(self):
+        for url in (
+            str(self.origin),
+            "https://user:secret@gitlab.example.com/group/demo.git",
+            "https://gitlab.example.com/demo.git",
+        ):
+            with self.subTest(url=url):
+                self.url = url
+                with self.assertRaisesRegex(ValueError, "GitLab") as caught:
+                    flow.sync(self.root)
+                self.assertNotIn("secret", str(caught.exception))
+                self.lab.assert_not_called()
+                self.board.assert_not_called()
+                self.assert_no_writes()
+                self.assert_no_github()
+
+    def test_unreadable_gitlab_state_stops_before_branches(self):
+        failures = {
+            "maintainer": self.client.require_maintainer,
+            "load": self.board.return_value.load,
+            "issues": self.host.return_value.issues,
+        }
+        steps = list(failures)
+        for name, failing in failures.items():
+            with self.subTest(name=name):
+                self.order.clear()
+                recorded, failing.side_effect = failing.side_effect, RuntimeError(name)
+                with self.assertRaisesRegex(RuntimeError, name):
+                    flow.sync(self.root)
+                failing.side_effect = recorded
+                self.assertEqual(self.order, steps[: steps.index(name)])
+                self.assert_no_writes()
+                self.assert_no_github()
+
+    def test_github_selection_never_builds_a_gitlab_client(self):
+        self.publish("- [ ] T001 Reviewed\n", '{"github": {"project": 4}}')
+        self.url = "git@github.com:demo/sample.git"
+        client = Mock(repo="demo/sample", owner="demo")
+        client.login.return_value = "demo"
+        self.github.side_effect = None
+        self.github.return_value = client
+        self.github_issues.return_value = {}
+        flow.sync(self.root)
+        self.flow_sync.assert_called_once()
+        self.github_board.assert_called_once_with(
+            client, 4, lifecycle=True, statuses=DEFAULTS
+        )
+        self.lab.assert_not_called()
+        self.board.assert_not_called()
+        self.host.assert_not_called()
+        self.tracker.assert_not_called()
