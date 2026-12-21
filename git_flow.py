@@ -11,14 +11,15 @@ from dataclasses import asdict
 from pathlib import Path
 
 from spec_kit_git_flow.catalog import branch, catalog, validate
-from spec_kit_git_flow.config import PATH, load, parse
+from spec_kit_git_flow.config import PATH, Config, load, parse
 from spec_kit_git_flow.git import Git
 from spec_kit_git_flow.github.board import Board
 from spec_kit_git_flow.github.client import Client
 from spec_kit_git_flow.github.issues import issues
 from spec_kit_git_flow.github.issues import sync as flow_sync
 from spec_kit_git_flow.github.setup_board import setup_board
-from spec_kit_git_flow.state import DONE, READY, derive, line, summary
+from spec_kit_git_flow.stages import DONE, READY, REVIEW
+from spec_kit_git_flow.state import derive, line, summary
 
 # Digests of every workflow earlier releases installed. Setup removes only these.
 RELEASED_WORKFLOWS = {
@@ -314,7 +315,8 @@ def sync(root):
     settings = load(root)
     git = Git(root, settings.remote, settings.main)
     with git.snapshot() as (specs, text, sha):
-        number = parse(text).github if text is not None else None
+        reviewed = parse(text) if text is not None else Config()
+        number, statuses = reviewed.github, reviewed.statuses
         tasks = catalog(specs)
         validate(tasks)
         number = github_project(git, sha, number)
@@ -322,46 +324,45 @@ def sync(root):
         closed = set()
         if number is not None:
             client = github_client(git.url())
-            board = Board(client, number, lifecycle=True)
+            board = Board(client, number, lifecycle=True, statuses=statuses)
             known = issues(client)
             closed = {key for key, issue in known.items() if issue["state"] == "closed"}
         print(f"Syncing {settings.remote}/{settings.main} at {sha[:12]}")
-        rows = derive(git, tasks, sha)
-        merged = {row.key for row in rows if row.status == READY}
+        rows = derive(git, tasks, sha, statuses)
+        merged = {row.key for row in rows if row.stage == READY}
         publish_branches(git, tasks, sha, closed | merged)
-        print_status(rows)
+        print_status(rows, statuses)
         if client is not None:
-            flow_sync(client, board, tasks, known)
+            flow_sync(client, board, tasks, known, statuses=statuses)
 
 
-def print_status(rows):
+def print_status(rows, statuses=None):
     for row in rows:
-        if row.status != DONE:
-            print(line(row))
-    print(summary(rows))
+        if row.stage != DONE:
+            print(line(row, statuses))
+    print(summary(rows, statuses))
 
 
 @contextmanager
 def fetched(root):
-    """Yield the Git access, validated tasks and commit of freshly fetched main."""
+    """Yield the Git access, validated tasks, commit and statuses of fetched main."""
     settings = load(root)
     git = Git(root, settings.remote, settings.main)
     with git.snapshot() as (specs, text, sha):
-        if text is not None:
-            parse(text)
+        reviewed = parse(text) if text is not None else Config()
         tasks = catalog(specs)
         validate(tasks)
-        yield git, tasks, sha
+        yield git, tasks, sha, reviewed.statuses
 
 
 def status(root, as_json=False):
-    with fetched(root) as (git, tasks, sha):
-        rows = derive(git, tasks, sha)
+    with fetched(root) as (git, tasks, sha, statuses):
+        rows = derive(git, tasks, sha, statuses)
     if as_json:
         print(json.dumps([asdict(row) for row in rows], indent=2))
         return
     print(f"Status of {git.remote}/{git.main} at {sha[:12]}")
-    print_status(rows)
+    print_status(rows, statuses)
 
 
 def _reviewable(git, tasks, sha, key):
@@ -382,10 +383,10 @@ def _reviewable(git, tasks, sha, key):
 def review(root, key):
     if not KEY.fullmatch(key):
         raise ValueError("Expected a task key like 001:T001")
-    with fetched(root) as (git, tasks, sha):
+    with fetched(root) as (git, tasks, sha, statuses):
         tip = _reviewable(git, tasks, sha, key)
         if git.add_review(tip):
-            print(f"{key} → Code Review at {tip[:12]}")
+            print(f"{key} → {statuses[REVIEW]} at {tip[:12]}")
         else:
             print(f"{key} is already in review at {tip[:12]}")
 

@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 import git_flow as flow
 from spec_kit_git_flow.git import Git
 from spec_kit_git_flow.github.board import STATUSES
+from spec_kit_git_flow.stages import DEFAULTS
 
 
 class ExtensionTests(unittest.TestCase):
@@ -513,7 +514,9 @@ class SyncTests(unittest.TestCase):
         client, board, tasks, known = self.flow_sync.call_args.args
         self.assertIs(client, self.client)
         self.assertEqual([t.text for t in tasks], ["Reviewed"])
-        self.board.assert_called_once_with(self.client, 4, lifecycle=True)
+        self.board.assert_called_once_with(
+            self.client, 4, lifecycle=True, statuses=DEFAULTS
+        )
         self.assertIs(board, self.board.return_value)
         self.assertIs(known, self.issues.return_value)
         self.issues.assert_called_once_with(self.client)
@@ -522,6 +525,20 @@ class SyncTests(unittest.TestCase):
         )
         self.assertEqual(self.task_branches(), "refs/heads/task/001-T001")
         self.assertNotIn("github.com", str(self.output.call_args_list))
+        self.assertEqual(self.flow_sync.call_args.kwargs, {"statuses": DEFAULTS})
+
+    def test_sync_maps_statuses_from_reviewed_main(self):
+        reviewed = {"review": "In Review", "ready": "QA"}
+        config = {"github": {"project": 4}, "statuses": reviewed}
+        self.publish(config=json.dumps(config))
+        self.config.write_text('{"statuses": {"review": "Draft"}}')
+        flow.sync(self.root)
+        expected = dict(DEFAULTS, **reviewed)
+        self.board.assert_called_once_with(
+            self.client, 4, lifecycle=True, statuses=expected
+        )
+        self.assertEqual(self.flow_sync.call_args.kwargs, {"statuses": expected})
+        self.assertIn("0 In Review, 0 QA", str(self.output.call_args_list[-1]))
 
     def test_only_the_owner_can_sync(self):
         self.client.login.return_value = "collaborator"
@@ -560,7 +577,9 @@ class SyncTests(unittest.TestCase):
     def test_legacy_config_on_main_still_runs_the_host_with_a_warning(self):
         self.publish(legacy='{"project": 6}\n')
         flow.sync(self.root)
-        self.board.assert_called_once_with(self.client, 6, lifecycle=True)
+        self.board.assert_called_once_with(
+            self.client, 6, lifecycle=True, statuses=DEFAULTS
+        )
         self.flow_sync.assert_called_once()
         self.assertIn("run setup", str(self.output.call_args_list))
         self.assertEqual(self.task_branches(), "refs/heads/task/001-T001")
@@ -568,7 +587,9 @@ class SyncTests(unittest.TestCase):
     def test_the_host_key_wins_over_the_legacy_file(self):
         self.publish(config='{"github": {"project": 4}}', legacy='{"project": 6}')
         flow.sync(self.root)
-        self.board.assert_called_once_with(self.client, 4, lifecycle=True)
+        self.board.assert_called_once_with(
+            self.client, 4, lifecycle=True, statuses=DEFAULTS
+        )
 
     def test_tasks_with_closed_issues_get_no_branch(self):
         self.publish(

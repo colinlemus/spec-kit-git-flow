@@ -1,4 +1,6 @@
-STATUSES = ("Backlog", "In Progress", "Code Review", "Ready for Testing", "Done")
+from ..stages import DEFAULTS, names
+
+STATUSES = tuple(DEFAULTS.values())
 
 _PROJECT = """query($login: String!, $number: Int!, $after: String) {
   user(login: $login) {
@@ -99,11 +101,12 @@ def _page(connection, seen):
 class Board:
     """Lifecycle mode loads one page and looks up missing issues on demand."""
 
-    def __init__(self, client, number: int, *, lifecycle: bool = False):
+    def __init__(self, client, number: int, *, lifecycle: bool = False, statuses=None):
         if type(number) is not int or number <= 0:
             raise ValueError("Project number must be a positive integer")
         self.client = client
         self._number = number
+        self._names = tuple(dict.fromkeys(names(statuses).values()))
         self.items = {}
         self._after = self._load_page(None, set())
         if not lifecycle:
@@ -133,9 +136,9 @@ class Board:
         options = {
             o["name"]: _node_id(o)
             for o in field.get("options", [])
-            if o["name"] in STATUSES
+            if o["name"] in self._names
         }
-        missing = [name for name in STATUSES if name not in options]
+        missing = [name for name in self._names if name not in options]
         if missing:
             raise RuntimeError(f"Missing project Status options: {', '.join(missing)}")
         identity = project_id, _node_id(field), options
@@ -183,7 +186,7 @@ class Board:
     def _apply(self, issue: str, status: str, *, preserve: bool) -> None:
         if not isinstance(issue, str) or not issue.strip():
             raise ValueError("Issue node ID required")
-        if status not in STATUSES:
+        if status not in self._names:
             raise ValueError(f"Unknown project status: {status}")
         if self._after is not None and issue not in self.items:
             self._load_membership(issue)

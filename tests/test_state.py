@@ -257,11 +257,84 @@ class StatusCommandTests(Repository):
                 "key": "001:T003",
                 "title": "[001 T003] Next",
                 "status": "Backlog",
+                "stage": "backlog",
                 "branch": "task/001-T003",
                 "blocked_by": ["001:T001"],
             },
         )
         self.assertEqual(rows[1]["status"], "Done")
+        self.assertEqual(rows[1]["stage"], "done")
+
+    def configure(self, statuses):
+        path = self.root / ".specify/git-flow.json"
+        path.write_text(json.dumps({"statuses": statuses}))
+
+    def stdout(self, command, *args, **kwargs):
+        stdout = io.StringIO()
+        with patch("builtins.print", PRINT), redirect_stdout(stdout):
+            command(self.root, *args, **kwargs)
+        return stdout.getvalue()
+
+    def test_output_without_statuses_is_unchanged(self):
+        self.work("task/001-T001")
+        rows = (
+            "001:T001  In Progress        task/001-T001\n"
+            "001:T003  Backlog            task/001-T003  blocked by 001:T001\n"
+            "001:T004  Backlog            task/001-T004\n"
+            "2 Backlog, 1 In Progress, 0 Code Review, 0 Ready for Testing, 1 Done\n"
+        )
+        sha = self.main[:12]
+        self.assertEqual(
+            self.stdout(flow.status), f"Status of origin/main at {sha}\n" + rows
+        )
+        self.assertEqual(
+            self.stdout(flow.sync),
+            f"Syncing origin/main at {sha}\n"
+            "001:T003 → task/001-T003\n"
+            "001:T004 → task/001-T004\n"
+            f"2 task branches created at {sha}\n" + rows,
+        )
+
+    def test_configured_names_from_main_are_printed_and_merged(self):
+        self.configure(
+            {"backlog": "Todo", "progress": "Doing", "review": "Doing", "ready": "QA"}
+        )
+        self.publish(TASKS)
+        self.configure({"backlog": "Draft", "review": "Review"})
+        self.work("task/001-T001")
+        self.remote_note(self.work("task/001-T003"))
+        self.work("task/001-T004", count=0)
+        expected = [
+            "001:T001  Doing  task/001-T001",
+            "001:T003  Doing  task/001-T003  blocked by 001:T001",
+            "001:T004  Todo   task/001-T004",
+            "1 Todo, 2 Doing, 0 QA, 1 Done",
+        ]
+        self.assertEqual(self.stdout(flow.status).splitlines()[1:], expected)
+        self.assertEqual(self.stdout(flow.sync).splitlines()[-4:], expected)
+        rows = json.loads(self.stdout(flow.status, as_json=True))
+        self.assertEqual(
+            [(row["stage"], row["status"]) for row in rows],
+            [("progress", "Doing"), ("done", "Done"), ("review", "Doing")]
+            + [("backlog", "Todo")],
+        )
+
+    def test_renamed_ready_stage_is_still_not_recreated(self):
+        self.configure({"ready": "QA", "done": "Shipped"})
+        self.publish(TASKS)
+        tip = self.work("task/001-T001")
+        self.merge(tip, "Merge pull request #7 from owner/task/001-T001")
+        self.delete("task/001-T001")
+        flow.sync(self.root)
+        self.assertEqual(
+            self.remote_branches(),
+            {"refs/heads/main", "refs/heads/task/001-T003", "refs/heads/task/001-T004"},
+        )
+        self.assertEqual(
+            self.printed()[-1],
+            "2 Backlog, 0 In Progress, 0 Code Review, 1 QA, 1 Shipped",
+        )
+        self.assertIn("001:T001  QA           task/001-T001", self.printed())
 
     def test_status_only_writes_private_refs(self):
         tip = self.work("task/001-T001")
@@ -348,10 +421,20 @@ class ReviewTests(Repository):
         self.assertFalse(any(arg.startswith("+") for arg in command))
         self.assertEqual(self.note(tip), "review")
         self.assertEqual(self.status_of(), "Code Review")
+        self.assertIn(f"001:T001 → Code Review at {tip[:12]}", self.printed())
         flow.review(self.root, "001:T001")
         self.assertEqual(len(pushes()), 1)
         self.assertIn(f"001:T001 is already in review at {tip[:12]}", self.printed())
         self.assertEqual(git(self.root, "for-each-ref", "refs/notes/"), "")
+
+    def test_reports_the_configured_review_name_from_main(self):
+        path = self.root / ".specify/git-flow.json"
+        path.write_text('{"statuses": {"review": "In Review"}}')
+        self.publish(TASKS)
+        path.write_text('{"statuses": {"review": "Draft"}}')
+        tip = self.work("task/001-T001")
+        flow.review(self.root, "001:T001")
+        self.assertIn(f"001:T001 → In Review at {tip[:12]}", self.printed())
 
     def test_keeps_existing_notes(self):
         tip = self.work("task/001-T001")

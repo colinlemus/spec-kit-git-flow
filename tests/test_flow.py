@@ -456,3 +456,66 @@ class Reconcile(unittest.TestCase):
         )
         self.assertEqual(self.git.compares, [self.ref])
         self.assertFalse(self.git.event_reads)
+
+
+class NamedReconcile(unittest.TestCase):
+    """Cards move to configured names, forward by stage rank."""
+
+    def setUp(self):
+        self.git, self.board = Fake(), fake_board()
+        self.tasks = parse("001-search", "- [ ] T001 Find")
+        self.enterContext(patch("builtins.print"))
+        self.statuses = {
+            "backlog": "Todo",
+            "progress": "Doing",
+            "review": "Doing",
+            "ready": "QA",
+            "done": "Closed",
+        }
+        self.ref = "task/001-T001"
+
+    def status(self):
+        sync(self.git, self.board, self.tasks, statuses=self.statuses)
+        return self.board.cards["I1"]
+
+    def moves(self):
+        return [c for c in board_writes(self.board) if c[0] == "set_status"]
+
+    def test_cards_move_forward_through_configured_names(self):
+        self.assertEqual(self.status(), "Todo")
+        self.assertEqual(self.board.ensure_item.call_args, call("I1", "Todo"))
+        self.git.ahead[self.ref] = 1
+        self.assertEqual(self.status(), "Doing")
+        self.git.pulls = [pull()]
+        self.assertEqual(self.status(), "Doing")
+        self.assertEqual(len(self.moves()), 1)
+        self.git.pulls = [pull(state="closed", merged_at="2026-12-20T10:00:00Z")]
+        self.assertEqual(self.status(), "QA")
+        self.git.data[0]["state"] = "closed"
+        self.assertEqual(self.status(), "Closed")
+        self.assertEqual([c.args[1] for c in self.moves()], ["Doing", "QA", "Closed"])
+
+    def test_a_shared_name_counts_as_its_highest_stage(self):
+        self.status()
+        self.board.cards["I1"] = "Doing"
+        for ahead in (0, 1):
+            self.git.ahead[self.ref] = ahead
+            self.assertEqual(self.status(), "Doing")
+        self.board.cards["I1"] = "QA"
+        self.git.pulls = [pull()]
+        self.assertEqual(self.status(), "QA")
+        self.assertFalse(self.moves())
+
+    def test_reopen_moves_back_from_the_configured_done_name(self):
+        self.status()
+        self.board.cards["I1"] = "Closed"
+        self.git.ahead[self.ref] = 1
+        self.assertEqual(self.status(), "Doing")
+        self.git.data[0]["state"] = "closed"
+        self.assertEqual(self.status(), "Closed")
+        self.assertEqual(self.status(), "Closed")
+        self.assertEqual([c.args[1] for c in self.moves()], ["Doing", "Closed"])
+
+    def test_defaults_apply_without_a_mapping(self):
+        sync(self.git, self.board, self.tasks, statuses=None)
+        self.assertEqual(self.board.cards, {"I1": "Backlog"})

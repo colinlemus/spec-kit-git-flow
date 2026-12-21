@@ -2,13 +2,12 @@ import re
 from urllib.parse import quote, urljoin
 
 from ..catalog import END, START, branch, validate
-from .board import STATUSES
+from ..stages import BACKLOG, DONE, PROGRESS, RANK, READY, REVIEW, names, rank
 
 KEY = r"([0-9]{3,}):([A-Z][0-9]{2,})"
 MARK = re.compile(r"<!-- ([a-z0-9_.-]+)-spec-task:" + KEY + r" -->")
 BODY_LINK = re.compile(r"\]\(([^\s)]+)(\))?")
 LABEL = "speckit"
-RANK = {status: rank for rank, status in enumerate(STATUSES)}
 
 
 def issue_key(client, issue):
@@ -84,7 +83,7 @@ def update(client, issue, task, section):
         client.rest("PATCH", f"/issues/{issue['number']}", changes)
 
 
-def sync(client, board, tasks, known=None):
+def sync(client, board, tasks, known=None, statuses=None):
     validate(tasks)
     known = issues(client) if known is None else known
     active = [
@@ -113,7 +112,7 @@ def sync(client, board, tasks, known=None):
         else:
             update(client, issue, task, section)
         if board:
-            board.ensure_item(issue["node_id"], "Backlog")
+            board.ensure_item(issue["node_id"], names(statuses)[BACKLOG])
         print(f"{task.key} → #{issue['number']} · {branch(task.key)}", flush=True)
     for task in active:
         blockers = [
@@ -129,7 +128,7 @@ def sync(client, board, tasks, known=None):
             if blocker not in linked:
                 client.rest("POST", path, {"issue_id": blocker})
     print(f"{len(active)} open tasks synced")
-    reconcile(client, board, tasks, known)
+    reconcile(client, board, tasks, known, statuses)
 
 
 def _task_pulls(client, ref):
@@ -165,34 +164,35 @@ def _ahead(client, ref):
     return ahead > 0
 
 
-def _evidence(client, issue, ref, pulls, current):
-    """Return the status GitHub's state supports and whether it may move back."""
-    reopened = current == "Done"
+def _evidence(client, issue, ref, pulls, on_done):
+    """Return the stage GitHub's state supports and whether it may move back."""
+    reopened = on_done
     merged = max((pr["merged_at"] for pr in pulls if pr.get("merged_at")), default=None)
     if merged and _reopened_after(client, issue["number"], merged):
         merged, reopened = None, True
     if merged:
-        status = "Ready for Testing"
+        stage = READY
     elif any(pr["state"] == "open" and not pr.get("draft") for pr in pulls):
-        status = "Code Review"
+        stage = REVIEW
     elif reopened or pulls or _ahead(client, ref):
-        status = "In Progress"
+        stage = PROGRESS
     else:
-        status = "Backlog"
-    return status, reopened
+        stage = BACKLOG
+    return stage, reopened
 
 
-def reconcile(client, board, tasks, known):
-    """Set each task's card and PR reference from GitHub's current state."""
+def reconcile(client, board, tasks, known, statuses=None):
+    """Set each task's card and PR reference; cards move forward by stage rank."""
+    labels = names(statuses)
     for task in tasks:
         issue = known.get(task.key)
         if issue is None:
             continue
         node = issue["node_id"]
         if issue["state"] == "closed":
-            if board is not None and board.status(node) not in (None, "Done"):
-                board.set_status(node, "Done")
-                print(f"{task.key} → Done")
+            if board is not None and board.status(node) not in (None, labels[DONE]):
+                board.set_status(node, labels[DONE])
+                print(f"{task.key} → {labels[DONE]}")
             continue
         if task.done:
             continue
@@ -204,9 +204,10 @@ def reconcile(client, board, tasks, known):
         if board is None:
             continue
         current = board.status(node)
-        status, reopened = _evidence(client, issue, ref, pulls, current)
+        stage, reopened = _evidence(client, issue, ref, pulls, current == labels[DONE])
+        status = labels[stage]
         if status != current and (
-            not current or reopened or RANK[status] > RANK[current]
+            not current or reopened or RANK[stage] > rank(labels, current)
         ):
             board.set_status(node, status)
             print(f"{task.key} → {status}")

@@ -5,13 +5,8 @@ from dataclasses import dataclass
 
 from .catalog import branch
 from .git import reviewed
+from .stages import BACKLOG, DONE, PROGRESS, READY, REVIEW, names
 
-DONE = "Done"
-REVIEW = "Code Review"
-PROGRESS = "In Progress"
-READY = "Ready for Testing"
-BACKLOG = "Backlog"
-STATUSES = (BACKLOG, PROGRESS, REVIEW, READY, DONE)
 _NAMED = re.compile(r"(?<![\w-])task/[0-9]{3,}-[A-Z][0-9]{2,}(?![\w-])")
 
 
@@ -20,11 +15,12 @@ class Row:
     key: str
     title: str
     status: str
+    stage: str
     branch: str
     blocked_by: tuple[str, ...]
 
 
-def _status(git, task, main, branches, chain, named, notes):
+def _stage(git, task, main, branches, chain, named, notes):
     if task.done:
         return DONE
     name = branch(task.key)
@@ -37,37 +33,42 @@ def _status(git, task, main, branches, chain, named, notes):
     return BACKLOG
 
 
-def derive(git, tasks, main):
+def derive(git, tasks, main, statuses=None):
     """Return one Row per task, in catalog order, from the fetched remote state."""
     chain, subjects = git.history(main)
     named = {name for subject in subjects for name in _NAMED.findall(subject)}
     branches = git.task_branches()
     notes = git.notes()
-    status = {
-        task.key: _status(git, task, main, branches, chain, named, notes)
+    labels = names(statuses)
+    stage = {
+        task.key: _stage(git, task, main, branches, chain, named, notes)
         for task in tasks
     }
     return [
         Row(
             task.key,
             task.title,
-            status[task.key],
+            labels[stage[task.key]],
+            stage[task.key],
             branch(task.key),
-            tuple(key for key in task.dependencies if status[key] != DONE),
+            tuple(key for key in task.dependencies if stage[key] != DONE),
         )
         for task in tasks
     ]
 
 
-def line(row):
-    text = f"{row.key}  {row.status:<{len(READY)}}  {row.branch}"
+def line(row, statuses=None):
+    width = max(map(len, names(statuses).values()))
+    text = f"{row.key}  {row.status:<{width}}  {row.branch}"
     if row.blocked_by:
         text += "  blocked by " + ", ".join(row.blocked_by)
     return text
 
 
-def summary(rows):
-    counts = {status: 0 for status in STATUSES}
+def summary(rows, statuses=None):
+    """Count rows per configured name, merging stages that share a name."""
+    labels = names(statuses)
+    counts = dict.fromkeys(labels.values(), 0)
     for row in rows:
-        counts[row.status] += 1
+        counts[labels[row.stage]] += 1
     return ", ".join(f"{n} {status}" for status, n in counts.items())

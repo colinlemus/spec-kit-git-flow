@@ -10,6 +10,7 @@ from unittest.mock import patch
 import git_flow as flow
 from spec_kit_git_flow import config
 from spec_kit_git_flow.git import Git
+from spec_kit_git_flow.stages import DEFAULTS
 
 
 def git(cwd, *args):
@@ -299,6 +300,50 @@ class ConfigTests(unittest.TestCase):
             ),
             config.Config("up.stream_1", "release/v1.0", 3),
         )
+
+    def test_statuses_default_and_fill_missing_stages(self):
+        self.assertEqual(config.parse("{}").statuses, DEFAULTS)
+        self.assertEqual(config.parse('{"statuses": {}}').statuses, DEFAULTS)
+        partial = config.parse('{"statuses": {"review": "In Review"}}').statuses
+        self.assertEqual(partial, dict(DEFAULTS, review="In Review"))
+        self.assertEqual(list(partial), list(DEFAULTS))
+        shared = {
+            "backlog": "Todo",
+            "progress": "Doing",
+            "review": "Doing",
+            "ready": "x" * 50,
+            "done": "Fertig ✓",
+        }
+        text = json.dumps({"statuses": shared})
+        self.assertEqual(config.parse(text).statuses, shared)
+
+    def test_invalid_statuses_are_refused(self):
+        for value in (
+            [],
+            "Doing",
+            None,
+            {"other": "Doing"},
+            {"Review": "Doing"},
+            {"review": ""},
+            {"review": "x" * 51},
+            {"review": 1},
+            {"review": None},
+            {"review": ["Doing"]},
+            {"review": "In\nReview"},
+            {"review": "Tab\there"},
+            {"review": "Null\u0000"},
+            {"review": "Delete\u007f"},
+            {"review": "Next\u0085line"},
+            {"review": "Line\u2028break"},
+            {"review": " Doing"},
+            {"review": "Doing "},
+        ):
+            text = json.dumps({"statuses": value})
+            with (
+                self.subTest(value=value),
+                self.assertRaisesRegex(ValueError, "git-flow.json"),
+            ):
+                config.parse(text)
 
     def test_invalid_values_are_refused(self):
         for text in (
