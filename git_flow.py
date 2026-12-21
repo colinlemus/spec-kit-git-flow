@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import unicodedata
 from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -77,6 +78,7 @@ closing task work; it sets every status from GitHub's current state.
 """,
 )
 HEADINGS = ("## Spec Kit GitHub Flow", "## Spec Kit Git Flow")
+SHOWN = 40
 
 
 def workflow_bytes(content: bytes) -> bytes:
@@ -135,6 +137,35 @@ def write_github(root, number):
     print("Updated", PATH)
 
 
+def _shown(name):
+    """Quote a host's name for printing, invisible characters as code points."""
+    text = "".join(
+        f"<U+{ord(c):04X}>" if unicodedata.category(c)[0] in "CZ" and c != " " else c
+        for c in name[:SHOWN]
+    )
+    if len(name) > SHOWN:
+        return f'"{text}…" ({len(name)} characters)'
+    return f'"{text}"'
+
+
+def _invalid(mapping):
+    """Return the first mapped name the config would refuse, or None."""
+    for stage, name in (mapping or {}).items():
+        try:
+            parse(json.dumps({"statuses": {stage: name}}))
+        except ValueError:
+            return name
+    return None
+
+
+def _settings(root):
+    """Return the raw git-flow.json object, refusing a linked or invalid file."""
+    path = _linked(root, PATH)
+    old = path.read_text(encoding="utf-8") if path.exists() else "{}"
+    parse(old)
+    return json.loads(old)
+
+
 def _imported(data, columns):
     """Return the mapping and config text for columns, or None to keep the defaults."""
     mapping = map_statuses(columns or [])
@@ -150,18 +181,23 @@ def _imported(data, columns):
 
 def import_statuses(root, columns, source):
     """Record a host's column names as statuses once; return True when written."""
-    path = _linked(root, PATH)
-    old = path.read_text(encoding="utf-8") if path.exists() else "{}"
-    parse(old)
-    data = json.loads(old)
+    data = _settings(root)
     if "statuses" in data:
         print(f"Statuses are already set in {PATH}; not importing {source}.")
         return False
     imported = _imported(data, columns)
     if imported is None:
-        print(f"Keeping the default statuses; {source} has no other workflow.")
+        name = _invalid(map_statuses(columns or []))
+        reason = (
+            f"{source} has no other workflow"
+            if name is None
+            else f"{source} column {_shown(name)} is not a single-line name "
+            "of at most 50 characters"
+        )
+        print(f"Keeping the default statuses; {reason}.")
         return False
     mapping, text = imported
+    path = root / PATH
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     print(f"Imported statuses from {source} into {PATH}:")
@@ -173,12 +209,29 @@ def import_statuses(root, columns, source):
 
 def import_gitlab(root):
     """Import the GitLab board's columns as statuses once, read-only through glab."""
-    columns, reason = gitlab.columns(Git(root, load(root).remote).url())
-    if columns is None:
-        kept = "default" if load(root).statuses == DEFAULTS else "configured"
-        print(f"Keeping the {kept} statuses; {reason}.")
+    source = "the GitLab board"
+    data = _settings(root)
+    if "statuses" in data:
+        print(f"Statuses are already set in {PATH}; not importing {source}.")
         return False
-    return import_statuses(root, columns, "the GitLab board")
+    settings = load(root)
+    url = Git(root, settings.remote).url()
+    columns, reason = gitlab.columns(url)
+    if columns is None:
+        print(f"Keeping the default statuses; {reason}.")
+        return False
+    imported = _imported(data, columns)
+    if imported is not None and settings.github is not None:
+        try:
+            Board(
+                github_client(url),
+                settings.github,
+                lifecycle=True,
+                statuses=imported[0],
+            )
+        except RuntimeError as e:
+            raise RuntimeError(f"Not importing {source}: {e}") from None
+    return import_statuses(root, columns, source)
 
 
 def setup(root):
@@ -236,8 +289,13 @@ def publish(root):
     if not isinstance(feature, str) or not feature:
         raise ValueError("Missing feature_directory")
     folder = root / feature
-    if folder.parent != root / "specs" or not folder.is_dir() or folder.is_symlink():
+    if (
+        folder.is_symlink()
+        or not folder.is_dir()
+        or folder.resolve().parent != (root / "specs").resolve()
+    ):
         raise ValueError("Expected an active feature in specs/NNN-name")
+    folder = folder.resolve()
     tasks = catalog(root / "specs")
     validate(tasks)
     selected = [t for t in tasks if t.folder == folder.name]
@@ -366,7 +424,8 @@ def github_client(url):
     login = client.login()
     if login.lower() != client.owner.lower():
         raise ValueError(
-            f"Only the repository owner ({client.owner}) can sync; signed in as {login}"
+            f"Only the repository owner ({client.owner}) can sync or set up the "
+            f"GitHub host; signed in as {login}"
         )
     return client
 
@@ -448,7 +507,10 @@ def _reviewable(git, tasks, sha, key):
     if tip is None:
         raise ValueError(f"{name} does not exist on {git.remote}; run sync")
     if not git.ahead(sha, tip):
-        raise ValueError(f"{name} has no commits that are not on {git.main}")
+        raise ValueError(
+            f"{name} has no commits that are not on {git.main}; "
+            "push your task branch first"
+        )
     return tip
 
 
@@ -463,21 +525,51 @@ def review(root, key):
             print(f"{key} is already in review at {tip[:12]}")
 
 
-def main():
+def parser():
+    """Return the command-line parser."""
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    setup_command = commands.add_parser("setup")
+    setup_command = commands.add_parser(
+        "setup",
+        help="add the guidance; optionally configure GitHub or import GitLab statuses",
+    )
     hosts = setup_command.add_mutually_exclusive_group()
-    hosts.add_argument("--github", action="store_true")
-    hosts.add_argument("--gitlab", action="store_true")
-    setup_command.add_argument("--project", type=_project_option, metavar="N")
-    commands.add_parser("publish")
-    commands.add_parser("sync")
-    commands.add_parser("status").add_argument("--json", action="store_true")
-    commands.add_parser("review").add_argument("key")
-    args = parser.parse_args()
+    hosts.add_argument(
+        "--github",
+        action="store_true",
+        help="create or adopt the owner's private GitHub project board",
+    )
+    hosts.add_argument(
+        "--gitlab",
+        action="store_true",
+        help="import the GitLab board's column names as statuses once, via glab",
+    )
+    setup_command.add_argument(
+        "--project",
+        type=_project_option,
+        metavar="N",
+        help="adopt the existing private GitHub project N (needs --github)",
+    )
+    commands.add_parser(
+        "publish", help="preview the active feature's tasks and branches offline"
+    )
+    commands.add_parser(
+        "sync", help="create missing task branches from main and update the host"
+    )
+    commands.add_parser(
+        "status", help="report each open task's status from the remote"
+    ).add_argument("--json", action="store_true", help="print every task as JSON")
+    commands.add_parser(
+        "review", help="mark a pushed task branch's tip for Code Review"
+    ).add_argument("key", help="task key such as 001:T001")
+    return parser
+
+
+def main():
+    command_line = parser()
+    args = command_line.parse_args()
     if getattr(args, "project", None) is not None and not args.github:
-        parser.error("--project needs --github")
+        command_line.error("--project needs --github")
     root = Path.cwd()
     try:
         if not (root / ".specify").is_dir() or (root / ".specify").is_symlink():
@@ -494,14 +586,16 @@ def main():
         if args.command == "review":
             review(root, args.key)
             return
-        setup(root)
+        client = None
         if args.github:
-            url = Git(root, load(root).remote).url()
-            configure(Client(repository(url)), root, project=args.project)
+            client = github_client(Git(root, load(root).remote).url())
+        setup(root)
+        if client is not None:
+            configure(client, root, project=args.project)
         if args.gitlab:
             import_gitlab(root)
     except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
-        parser.error(str(e))
+        command_line.exit(1, f"error: {e}\n")
 
 
 if __name__ == "__main__":
