@@ -72,10 +72,12 @@ same everywhere.
   - The GitLab project comes from the configured remote's host and path. Both
     SSH and HTTPS forms work, including self-hosted instances via
     `glab api --hostname`.
-  - It reads the first issue board's lists in position order (label lists
-    only), followed by the implicit `Closed` column.
-  - With a scoped `workflow::` label set and no board lists, it uses those
-    labels instead.
+  - It uses the first issue board only when one of its label lists names a
+    working stage (progress, review or ready). It reads those lists in
+    position order, then the implicit `Open` column unless the board hides
+    it, then `Closed`.
+  - Otherwise it uses the project's scoped `workflow::` labels, prioritized
+    labels first.
 - It writes `statuses` through `map_statuses` only when the key is absent.
   When glab is missing or not logged in, or the project or board is missing, it
   explains and keeps the defaults without failing.
