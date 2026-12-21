@@ -693,10 +693,39 @@ class GuidanceTests(unittest.TestCase):
         self.assertIn("Do not check task boxes on task branches", text)
         self.assertIn("/speckit-implement", text)
 
+    def test_guidance_covers_github_prs_gitlab_mrs_and_closing_done_issues(self):
+        text = " ".join(flow.GUIDANCE.split())
+        self.assertIn(
+            "open a non-draft GitHub PR or GitLab MR with Refs #number when that "
+            "host is configured",
+            text,
+        )
+        self.assertIn("sync then closes the task's issue on a configured host", text)
+        self.assertIn("and reopen its issue on a host", text)
+        self.assertNotIn("when the GitHub host is configured", text)
+
     def test_setup_upgrades_the_1_1_guidance_in_place(self):
-        old = flow.RELEASED_GUIDANCE[-1]
+        old = flow.RELEASED_GUIDANCE[2]
         self.assertIn("To reopen, push new commits to the task branch.", old)
+        self.upgrade(old)
+
+    def test_setup_upgrades_the_1_2_guidance_in_place(self):
+        old = flow.RELEASED_GUIDANCE[-1]
+        text = " ".join(old.split())
+        self.assertIn(
+            "open a non-draft PR with Refs #number when the GitHub host is configured",
+            text,
+        )
+        self.assertIn(
+            "Done is final: to reopen a Done task, uncheck its box on main "
+            "through review. Run sync",
+            text,
+        )
+        self.upgrade(old)
+
+    def upgrade(self, old):
         self.assertTrue(old.startswith("## Spec Kit Git Flow\n"))
+        self.assertNotEqual(old, flow.GUIDANCE)
         root = Path(self.enterContext(TemporaryDirectory())).resolve()
         agents = root / "AGENTS.md"
         rules = root / ".specify/memory/constitution.md"

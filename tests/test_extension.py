@@ -356,7 +356,7 @@ class ExtensionTests(unittest.TestCase):
         self.assertEqual(self.rules.read_text(), "# Existing constitution\n")
 
     def test_every_released_guidance_block_is_replaced(self):
-        self.assertEqual(len(flow.RELEASED_GUIDANCE), 3)
+        self.assertEqual(len(flow.RELEASED_GUIDANCE), 4)
         for old in flow.RELEASED_GUIDANCE:
             self.assertTrue(old.startswith(tuple(h + "\n" for h in flow.HEADINGS)))
             self.agents.write_text("# Other instructions\n\n" + old + "\n## Later\n")

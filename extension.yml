@@ -3,7 +3,7 @@ extension:
   id: git-flow
   name: Spec Kit Git Flow
   version: "1.3.0"
-  description: Publish Spec Kit tasks as Git branches on any remote and derive their status from Git; optionally mirror them to GitHub issues and a private Projects board.
+  description: Publish Spec Kit tasks as Git branches on any remote and derive their status from Git; optionally mirror them to issues and a board on GitHub or GitLab.
   category: integration
   effect: read-write
   author: colinlemus
@@ -25,13 +25,13 @@ provides:
   commands:
     - name: speckit.git-flow.setup
       file: commands/setup.md
-      description: Add or update the guidance, migrate 0.x configuration, optionally configure the GitHub host and import the host's workflow statuses once.
+      description: Add or update the guidance, migrate 0.x configuration, optionally configure the GitHub or GitLab host and import its board's statuses once.
     - name: speckit.git-flow.publish
       file: commands/publish.md
-      description: Validate the active checklist and prepare its publication PR.
+      description: Validate the active checklist and prepare its publication PR or MR.
     - name: speckit.git-flow.sync
       file: commands/sync.md
-      description: Create missing task branches from reviewed main and report every task's status.
+      description: Create missing task branches from reviewed main, report every task's status and update the configured host.
     - name: speckit.git-flow.status
       file: commands/status.md
       description: Report every open task's status and blockers from Git, read-only.
