@@ -9,12 +9,17 @@ example "ci/local: success · 131 tests passed with specify 1.0.13". When the
 GitHub host is configured and the remote is on GitHub.com, the ci/local commit
 status is posted too. Check the merge rule for a head commit with:
     git fetch <remote> refs/notes/ci:refs/notes/ci && git notes --ref=ci show <sha>
+
+The CLI's dependencies install only from the hashed lock in
+tools/specify-requirements.txt. CI refuses a commit whose shipped files differ
+from those at the tag of its extension.yml version.
 """
 
 import argparse
 import hashlib
 import os
 import re
+import shutil
 import subprocess
 import sys
 import urllib.error
@@ -40,27 +45,35 @@ VERSION = "specify 1.0.13"
 CONTEXT = "ci/local"
 NOTES = "refs/notes/ci"
 LEGACY = ".specify/github-flow.json"
+LOCK = "tools/specify-requirements.txt"
 KEEP = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR")
+ISOLATED = {
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_TERMINAL_PROMPT": "0",
+}
 
 
 class CIError(Exception):
     pass
 
 
-def _run(args, *, cwd=None, env=None, timeout=120, check=True):
+def _run(args, *, cwd=None, env=None, timeout=120, check=True, data=None):
+    args = [str(a) for a in args]
     result = subprocess.run(
-        [str(a) for a in args],
+        args,
         cwd=cwd or ROOT,
         env=env,
         check=False,
-        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
         timeout=timeout,
+        **({"stdin": subprocess.DEVNULL} if data is None else {"input": data}),
     )
     if check and result.returncode:
-        raise CIError(f"{Path(str(args[0])).name} {args[1]} failed")
+        step = next((a for a in args[1:] if a[:1] != "-" and "=" not in a), "")
+        raise CIError(f"{Path(args[0]).name} {step} failed")
     return result
 
 
@@ -88,6 +101,112 @@ def revision(remote):
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise CIError("Unexpected commit ID")
     return url.stdout.strip(), branch, sha
+
+
+def version(sha):
+    """Return extension.version from the commit's extension.yml."""
+    text = _git("cat-file", "blob", f"{sha}:extension.yml", check=False).stdout
+    block = re.search(r"^extension:[ \t]*\n((?:[ \t]+.*\n?|\n)*)", text, re.MULTILINE)
+    found = block and re.search(
+        r"^[ \t]+version:[ \t]*([\"']?)([0-9A-Za-z][0-9A-Za-z.+-]*)\1[ \t]*$",
+        block[1],
+        re.MULTILINE,
+    )
+    if not found:
+        raise CIError("Set extension.version in extension.yml")
+    return found[2]
+
+
+def shipped(commit, scratch):
+    """Return the mode and blob of each file the extension ships at commit."""
+    files = {}
+    for entry in _git("ls-tree", "-r", "-z", "--full-tree", commit).stdout.split("\0"):
+        if entry:
+            meta, path = entry.split("\t", 1)
+            files[path] = meta
+    rules = _git("cat-file", "blob", f"{commit}:.extensionignore", check=False)
+    lines = rules.stdout.splitlines() if not rules.returncode else []
+    patterns = scratch / "rules"
+    patterns.write_text(
+        "\n".join(
+            [line.strip().replace("\\", "/") for line in lines] + [".extensionignore"]
+        )
+        + "\n"
+    )
+    ignored = _run(
+        [
+            "git",
+            "-c",
+            f"core.excludesFile={patterns}",
+            "-c",
+            "core.ignoreCase=false",
+            "check-ignore",
+            "--no-index",
+            "--stdin",
+            "-z",
+        ],
+        cwd=scratch / "repo",
+        check=False,
+        data="".join(f"{path}\0" for path in files),
+    )
+    if ignored.returncode not in (0, 1):
+        raise CIError("Could not read .extensionignore")
+    for path in ignored.stdout.split("\0"):
+        files.pop(path, None)
+    return files
+
+
+def release(remote, sha):
+    """Refuse when the manifest version's tag holds other shipped files."""
+    tag = f"v{version(sha)}"
+    commits = set()
+    local = _git(
+        "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}", check=False
+    )
+    if not local.returncode:
+        commits.add(local.stdout.strip())
+    listed = _git("ls-remote", "--tags", remote, f"refs/tags/{tag}", check=False)
+    if listed.returncode:
+        raise CIError(f"Could not read tags from {remote}")
+    refs = {}
+    for line in listed.stdout.splitlines():
+        if "\t" in line:
+            value, name = line.split("\t", 1)
+            refs[name] = value
+    temp = f"refs/ci-local/tag-{os.getpid()}"
+    try:
+        found = refs.get(f"refs/tags/{tag}^{{}}") or refs.get(f"refs/tags/{tag}")
+        if found:
+            peeled = _git(
+                "rev-parse", "--verify", "--quiet", f"{found}^{{commit}}", check=False
+            )
+            if peeled.returncode:
+                if _git(
+                    "fetch",
+                    "--quiet",
+                    "--no-tags",
+                    "--no-recurse-submodules",
+                    remote,
+                    f"+refs/tags/{tag}:{temp}",
+                    check=False,
+                ).returncode:
+                    raise CIError(f"Could not fetch {tag} from {remote}")
+                peeled = _git("rev-parse", "--verify", f"{temp}^{{commit}}")
+            commits.add(peeled.stdout.strip())
+        commits.discard(sha)
+        if not commits:
+            return
+        with TemporaryDirectory(prefix="speckit-ci-") as tmp:
+            scratch = Path(tmp)
+            _git("init", "--quiet", "--template=", scratch / "repo")
+            head = shipped(sha, scratch)
+            if any(shipped(commit, scratch) != head for commit in commits):
+                raise CIError(
+                    f"{tag} already tags other shipped files; "
+                    "bump the version in extension.yml"
+                )
+    finally:
+        _git("update-ref", "-d", temp, check=False)
 
 
 def github(settings, url):
@@ -133,15 +252,18 @@ def suite(sha, tmp):
     env["PATH"] = os.pathsep.join(
         filter(None, [str(interpreter.parent), env.get("PATH")])
     )
-    env.update(HOME=str(home), PYTHONDONTWRITEBYTECODE="1")
+    env.update(ISOLATED, HOME=str(home), PYTHONDONTWRITEBYTECODE="1")
+    pinned = tmp / "specify.txt"
+    pinned.write_text(f"{artifact.as_uri()} --hash=sha256:{DIGEST}\n")
     source = tmp / "src"
-    _git("worktree", "add", "--quiet", "--detach", source, sha)
     try:
+        _git("worktree", "add", "--quiet", "--detach", source, sha)
         cli = tmp / "cli"
-        _run([interpreter, "-m", "venv", "--without-pip", cli], env=env)
+        _run([interpreter, "-I", "-m", "venv", "--without-pip", cli], cwd=home, env=env)
         _run(
             [
                 interpreter,
+                "-I",
                 "-m",
                 "pip",
                 "--python",
@@ -149,9 +271,15 @@ def suite(sha, tmp):
                 "install",
                 "--quiet",
                 "--disable-pip-version-check",
+                "--require-hashes",
                 "--only-binary=:all:",
-                artifact,
+                "--no-deps",
+                "-r",
+                ROOT / LOCK,
+                "-r",
+                pinned,
             ],
+            cwd=home,
             env=env,
             timeout=600,
         )
@@ -166,7 +294,7 @@ def suite(sha, tmp):
             check=False,
         )
     finally:
-        _git("worktree", "remove", "--force", source, check=False)
+        discard(source)
     print(result.stdout, end="")
     count = re.search(r"^Ran ([0-9]+) tests?", result.stdout, re.MULTILINE)
     if (
@@ -178,14 +306,28 @@ def suite(sha, tmp):
     return True, f"{count[1]} tests passed with {VERSION}"
 
 
+def discard(source):
+    """Remove the CI worktree, even one whose creation was interrupted."""
+    if _git("worktree", "remove", "--force", "--force", source, check=False).returncode:
+        _git("worktree", "unlock", source, check=False)
+        shutil.rmtree(source, ignore_errors=True)
+        _git("worktree", "prune", check=False)
+
+
 def report(client, sha, state, description):
+    """Post the ci/local status, warning instead of failing when GitHub refuses."""
     if client is None:
         return
-    client.rest(
-        "POST",
-        f"/statuses/{sha}",
-        {"state": state, "context": CONTEXT, "description": description},
-    )
+    try:
+        client.rest(
+            "POST",
+            f"/statuses/{sha}",
+            {"state": state, "context": CONTEXT, "description": description},
+        )
+    except (RuntimeError, OSError, ValueError):
+        print(
+            f"ci: warning: could not post the {CONTEXT} {state} status", file=sys.stderr
+        )
 
 
 def note(remote, sha, text):
@@ -212,6 +354,8 @@ def note(remote, sha, text):
         push = _git(
             "push",
             "--quiet",
+            "--no-follow-tags",
+            "--no-recurse-submodules",
             f"--force-with-lease={NOTES}:{lease}",
             remote,
             f"{temp}:{NOTES}",
@@ -230,6 +374,7 @@ def main(argv=None):
     try:
         settings = config.load(ROOT)
         url, branch, sha = revision(settings.remote)
+        release(settings.remote, sha)
         client = github(settings, url)
     except (CIError, ValueError, subprocess.TimeoutExpired, OSError) as exc:
         print(f"ci: {exc}", file=sys.stderr)
