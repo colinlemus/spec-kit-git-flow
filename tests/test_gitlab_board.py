@@ -315,7 +315,9 @@ class BoardTests(unittest.TestCase):
 
     def test_status(self):
         b = self.default()
-        self.assertEqual(b.status(issue("Code Review", state="closed")), "Done")
+        self.assertEqual(b.status(issue(state="closed")), "Done")
+        self.assertEqual(b.status(issue("Blocked", state="closed")), "Done")
+        self.assertEqual(b.status(issue("Code Review", state="closed")), "Code Review")
         self.assertEqual(b.status(issue("In Progress", "bug")), "In Progress")
         self.assertEqual(b.status(issue("Code Review", "Backlog")), "Code Review")
         self.assertEqual(b.status(issue("bug")), "")

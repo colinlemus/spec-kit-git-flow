@@ -386,7 +386,7 @@ class Finish(Base):
         self.assertFalse(self.host.writes)
         self.assertNotIn(("move", "N1", "Done"), self.board.calls)
 
-    def test_card_moves_before_the_issue_closes(self):
+    def test_issue_closes_before_the_card_moves(self):
         order = []
         move, close = self.board.move, self.host.close
         self.board.move = lambda issue, name: (order.append("move"), move(issue, name))
@@ -395,7 +395,19 @@ class Finish(Base):
             close(issue, note),
         )
         self.sync(self.done)
-        self.assertEqual(order, ["move", "close"])
+        self.assertEqual(order, ["close", "move"])
+
+    def test_failed_close_leaves_the_card_for_the_next_sync(self):
+        self.board.cards["N1"] = "Ready for Testing"
+
+        def refuse(issue, note):
+            raise RuntimeError("GitLab refused the note")
+
+        self.host.close = refuse
+        with self.assertRaisesRegex(RuntimeError, "refused the note"):
+            self.sync(self.done)
+        self.assertEqual(self.board.cards["N1"], "Ready for Testing")
+        self.assertEqual(self.host.store[0]["state"], "open")
 
     def test_all_checked_catalog_loads_the_board_before_closing(self):
         tasks = parse(

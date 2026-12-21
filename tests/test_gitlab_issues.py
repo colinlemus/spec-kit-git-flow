@@ -563,15 +563,11 @@ class EndToEnd(Base):
             self.client.notes["issues/1/notes"],
             ["Done on main · Spec Kit task 001:T001"],
         )
-        closes = [c for c in self.client.writes() if "state_event" in c[2]]
         self.assertEqual(
-            closes,
+            [c for c in self.client.writes() if c[1] == "issues/1"],
             [
-                (
-                    "PUT",
-                    "issues/1",
-                    {"state_event": "close", "remove_labels": "Code Review"},
-                )
+                ("PUT", "issues/1", {"state_event": "close"}),
+                ("PUT", "issues/1", {"remove_labels": "Code Review"}),
             ],
         )
 
@@ -579,17 +575,24 @@ class EndToEnd(Base):
         self.sync(done)
         self.assertEqual(self.client.writes(), [])
 
-    def test_closed_issues_are_done_and_parked_labels_stay(self):
+    def test_hand_closed_issues_drop_status_labels_and_parked_labels_stay(self):
         self.sync()
         self.client.row(1)["state"] = "closed"
+        self.client.row(1)["labels"].append("Blocked")
         self.client.row(2)["labels"].append("Blocked")
         self.stages.update({"001:T001": "progress", "001:T002": "progress"})
         self.client.calls.clear()
         self.sync()
-        self.assertEqual(self.client.writes(), [])
-        self.assertEqual(self.labels(1), ["speckit", "Backlog"])
+        self.assertEqual(
+            self.client.writes(),
+            [("PUT", "issues/1", {"remove_labels": "Backlog"})],
+        )
+        self.assertEqual(self.labels(1), ["speckit", "Blocked"])
         self.assertEqual(self.labels(2), ["speckit", "Backlog", "Blocked"])
         self.assertEqual(self.board.status(self.host.issues()["001:T001"]), "Done")
+        self.client.calls.clear()
+        self.sync()
+        self.assertEqual(self.client.writes(), [])
 
 
 if __name__ == "__main__":

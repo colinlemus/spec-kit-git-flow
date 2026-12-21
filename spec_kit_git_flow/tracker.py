@@ -180,11 +180,11 @@ def settle(board, issue, key, labels):
 
 
 def finish(host, board, issue, key, labels):
-    """Move the card of a task checked on main to Done, then close its issue."""
-    settle(board, issue, key, labels)
+    """Close the issue of a task checked on main, then move its card to Done."""
     host.close(issue, f"Done on main · Spec Kit task {key}")
     issue["state"] = "closed"
     print(f"{key} → #{issue['number']} closed")
+    settle(board, issue, key, labels)
 
 
 def refer(host, issue, key, reviews):
