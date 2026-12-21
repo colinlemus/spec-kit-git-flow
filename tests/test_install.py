@@ -64,9 +64,9 @@ class InstallTests(unittest.TestCase):
         installed = (project / ENTRY).parent
         self.assertFalse((installed / ".git").exists())
         self.assertFalse((installed / "tests").exists())
-        self.assertIn('version: "1.1.0"', (installed / "extension.yml").read_text())
+        self.assertIn('version: "1.2.0"', (installed / "extension.yml").read_text())
         self.assertIn(
-            '"version": "1.1.0"', (installed.parent / ".registry").read_text()
+            '"version": "1.2.0"', (installed.parent / ".registry").read_text()
         )
         for path in ("README.md", "spec_kit_git_flow/github/issues.py"):
             self.assertTrue((installed / path).is_file(), path)
