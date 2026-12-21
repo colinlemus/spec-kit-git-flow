@@ -6,8 +6,9 @@ configured remote (origin unless .specify/git-flow.json names another):
 
 The result is pushed as a note on the tested commit in refs/notes/ci, for
 example "ci/local: success · 131 tests passed with specify 1.0.13". When the
-GitHub host is configured and the remote is on GitHub.com, the ci/local commit
-status is posted too. Check the merge rule for a head commit with:
+GitHub host is configured and the remote is on GitHub.com, or the GitLab host is
+configured and the remote is a GitLab project, the ci/local commit status is
+posted too. Check the merge rule for a head commit with:
     git fetch <remote> refs/notes/ci:refs/notes/ci && git notes --ref=ci show <sha>
 
 The CLI's dependencies install only from the hashed lock in
@@ -45,6 +46,7 @@ VERSION = "specify 1.0.13"
 CONTEXT = "ci/local"
 NOTES = "refs/notes/ci"
 LEGACY = ".specify/github-flow.json"
+GITLAB = {"failure": "failed"}
 LOCK = "tools/specify-requirements.txt"
 KEEP = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR")
 ISOLATED = {
@@ -219,6 +221,35 @@ def github(settings, url):
         return None
 
 
+def gitlab(settings, url):
+    """Return a client only when the GitLab host is configured for a GitLab project."""
+    if getattr(settings, "gitlab", None) is None:
+        return None
+    from spec_kit_git_flow.gitlab import project
+
+    try:
+        host, path = project(url)
+    except ValueError:
+        print(
+            f"ci: warning: the {settings.remote} remote is not a GitLab project; "
+            f"no {CONTEXT} status is posted",
+            file=sys.stderr,
+        )
+        return None
+    try:
+        from spec_kit_git_flow.gitlab.client import Client as GitLab
+
+        client = GitLab(host, path)
+        client.require_maintainer()
+    except (RuntimeError, OSError, ValueError):
+        print(
+            f"ci: warning: could not check access to post the {CONTEXT} status",
+            file=sys.stderr,
+        )
+        return None
+    return client
+
+
 def wheel():
     """Return verified wheel bytes, downloading once into the user cache."""
     cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
@@ -314,16 +345,26 @@ def discard(source):
         _git("worktree", "prune", check=False)
 
 
-def report(client, sha, state, description):
-    """Post the ci/local status, warning instead of failing when GitHub refuses."""
+def report(client, sha, state, description, host="github"):
+    """Post the ci/local status, warning instead of failing when the host refuses."""
     if client is None:
         return
     try:
-        client.rest(
-            "POST",
-            f"/statuses/{sha}",
-            {"state": state, "context": CONTEXT, "description": description},
-        )
+        if host == "gitlab":
+            client.post(
+                f"statuses/{sha}",
+                {
+                    "state": GITLAB.get(state, state),
+                    "name": CONTEXT,
+                    "description": description,
+                },
+            )
+        else:
+            client.rest(
+                "POST",
+                f"/statuses/{sha}",
+                {"state": state, "context": CONTEXT, "description": description},
+            )
     except (RuntimeError, OSError, ValueError):
         print(
             f"ci: warning: could not post the {CONTEXT} {state} status", file=sys.stderr
@@ -375,12 +416,13 @@ def main(argv=None):
         settings = config.load(ROOT)
         url, branch, sha = revision(settings.remote)
         release(settings.remote, sha)
-        client = github(settings, url)
+        host = "github" if getattr(settings, "gitlab", None) is None else "gitlab"
+        client = github(settings, url) if host == "github" else gitlab(settings, url)
     except (CIError, ValueError, subprocess.TimeoutExpired, OSError) as exc:
         print(f"ci: {exc}", file=sys.stderr)
         return 1
     print(f"Testing {settings.remote} {branch} at {sha[:12]}")
-    report(client, sha, "pending", "Running the offline suite")
+    report(client, sha, "pending", "Running the offline suite", host)
     try:
         with TemporaryDirectory(prefix="speckit-ci-") as tmp:
             passed, description = suite(sha, Path(tmp))
@@ -388,7 +430,7 @@ def main(argv=None):
         print(f"ci: {exc}", file=sys.stderr)
         passed, description = False, "CI setup failed before the suite finished"
     state = "success" if passed else "failure"
-    report(client, sha, state, description)
+    report(client, sha, state, description, host)
     result = f"{CONTEXT}: {state} · {description}"
     try:
         note(settings.remote, sha, result)
