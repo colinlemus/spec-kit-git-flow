@@ -10,6 +10,14 @@ from tools import ci
 
 SHA = "a" * 40
 GOOD = b"verified wheel"
+NOTE = "ci/local: success · 5 tests passed with specify 1.0.13"
+RUN = subprocess.run
+
+
+def git(cwd, *args):
+    return RUN(
+        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
+    ).stdout.strip()
 
 
 class Response:
@@ -45,15 +53,30 @@ class CITests(unittest.TestCase):
             patch("tools.ci.urllib.request.urlopen", return_value=Response(GOOD))
         )
         self.client = Mock()
-        self.enterContext(patch("tools.ci.Client", return_value=self.client))
-        self.enterContext(patch("builtins.print"))
+        self.make = self.enterContext(
+            patch("tools.ci.Client", return_value=self.client)
+        )
+        self.output = self.enterContext(patch("builtins.print"))
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        (self.root / ".specify").mkdir()
+        self.settings('{"github": {"project": 1}}')
+        self.enterContext(patch.object(ci, "ROOT", self.root))
         self.dirty = ""
         self.branch = "task/007-T002"
         self.remote = SHA
         self.origin = "git@github.com:demo/tools.git"
         self.suite = (0, "Ran 5 tests in 0.1s\n\nOK\n")
+        self.notes = ""
+        self.pushed = 0
+        self.noted = 0
         self.calls = []
         self.enterContext(patch("tools.ci.subprocess.run", side_effect=self.fake_run))
+
+    def settings(self, text):
+        path = self.root / ".specify/git-flow.json"
+        path.unlink(missing_ok=True)
+        if text is not None:
+            path.write_text(text)
 
     def fake_run(self, args, **kwargs):
         args = [str(a) for a in args]
@@ -69,10 +92,18 @@ class CITests(unittest.TestCase):
                 out = SHA
             elif args[1:] == ["rev-parse", "FETCH_HEAD"]:
                 out = self.remote
+            elif command == "rev-parse":
+                out = "c" * 40
             elif command == "remote":
-                out = self.origin
-            elif command == "fetch":
+                out, code = (self.origin, 0) if self.origin else ("", 2)
+            elif command == "fetch" and args[-1].startswith("refs/heads/"):
                 code = 0 if self.remote else 128
+            elif command == "ls-remote":
+                out = self.notes
+            elif command == "push":
+                code = self.pushed
+            elif command == "notes":
+                code = self.noted
         elif args[-1] == "--version":
             out = "specify 1.0.13\n"
         elif "unittest" in args:
@@ -87,8 +118,19 @@ class CITests(unittest.TestCase):
     def ran(self, word):
         return [args for args, _ in self.calls if word in args]
 
+    def recorded(self):
+        (notes,) = self.ran("notes")
+        self.assertEqual(notes[-3:], ["-m", notes[-2], SHA])
+        temp = notes[2].removeprefix("--ref=")
+        self.assertRegex(temp, r"^refs/notes/ci-local-[0-9]+$")
+        (push,) = self.ran("push")
+        self.assertEqual(push[-1], f"{temp}:refs/notes/ci")
+        self.assertEqual(self.ran("update-ref")[-1][-1], temp)
+        return notes[-2], push
+
     def test_success_records_status_and_scrubs_credentials(self):
         self.assertEqual(ci.main([]), 0)
+        self.assertEqual(self.recorded()[0], NOTE)
         self.assertEqual(self.statuses(), ["pending", "success"])
         method, path, body = self.client.rest.call_args.args
         self.assertEqual((method, path), ("POST", f"/statuses/{SHA}"))
@@ -114,7 +156,7 @@ class CITests(unittest.TestCase):
             ("branch", ""),
             ("remote", ""),
             ("remote", "b" * 40),
-            ("origin", "https://example.com/demo/tools"),
+            ("origin", ""),
         ):
             with self.subTest(field=field, value=value):
                 self.setUp()
@@ -122,7 +164,57 @@ class CITests(unittest.TestCase):
                 self.assertEqual(ci.main([]), 1)
                 self.client.rest.assert_not_called()
                 self.assertFalse(self.ran("worktree"))
+                self.assertFalse(self.ran("notes"))
                 self.download.assert_not_called()
+
+    def test_existing_remote_notes_are_leased(self):
+        self.notes = f"{'d' * 40}\trefs/notes/ci\n"
+        self.assertEqual(ci.main([]), 0)
+        _text, push = self.recorded()
+        self.assertIn(f"--force-with-lease=refs/notes/ci:{'c' * 40}", push)
+        (fetch,) = [a for a in self.ran("fetch") if a[-1].startswith("+refs/notes")]
+        self.assertEqual(fetch[-1], f"+refs/notes/ci:{push[-1].split(':')[0]}")
+
+    def test_missing_identity_reports_clear_error_and_pushes_nothing(self):
+        self.noted = 128
+        self.assertEqual(ci.main([]), 1)
+        self.assertFalse(self.ran("push"))
+        (notes,) = self.ran("notes")
+        self.assertEqual(self.ran("update-ref")[-1][-1], notes[2][len("--ref=") :])
+        printed = "\n".join(str(c.args) for c in self.output.call_args_list)
+        self.assertIn("user.name and user.email", printed)
+
+    def test_github_status_only_with_github_host_on_github(self):
+        for text, origin, legacy, posted in (
+            ('{"github": {"project": 1}}', self.origin, False, True),
+            (None, self.origin, True, True),
+            (None, self.origin, False, False),
+            ('{"remote": "origin"}', self.origin, False, False),
+            (
+                '{"github": {"project": 1}}',
+                "https://example.com/demo/tools",
+                False,
+                False,
+            ),
+        ):
+            with self.subTest(text=text, origin=origin, legacy=legacy):
+                self.client.rest.reset_mock()
+                self.make.reset_mock()
+                self.calls.clear()
+                self.settings(text)
+                legacy_path = self.root / ".specify/github-flow.json"
+                legacy_path.unlink(missing_ok=True)
+                if legacy:
+                    legacy_path.write_text('{"project": 1}\n')
+                self.origin = origin
+                self.assertEqual(ci.main([]), 0)
+                self.assertEqual(self.recorded()[0], NOTE)
+                self.assertEqual(bool(self.make.called), posted)
+                self.assertEqual(
+                    self.statuses(), ["pending", "success"] if posted else []
+                )
+                if posted:
+                    self.make.assert_called_once_with("demo/tools")
 
     def test_bad_digest_fails_before_anything_runs(self):
         self.download.return_value = Response(b"tampered")
@@ -157,3 +249,134 @@ class CITests(unittest.TestCase):
                 self.assertEqual(ci.main([]), 1)
                 self.assertEqual(self.statuses(), ["pending", "failure"])
                 self.assertEqual(self.ran("worktree")[-1][2], "remove")
+                self.assertTrue(self.recorded()[0].startswith("ci/local: failure · "))
+
+
+class NotesTests(unittest.TestCase):
+    def setUp(self):
+        self.base = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.bare = self.base / "secret-remote.git"
+        git(self.base, "init", "--quiet", "--bare", "-b", "main", str(self.bare))
+        git(self.bare, "config", "core.hooksPath", str(self.bare / "hooks"))
+        self.root = self.base / "work"
+        git(self.base, "clone", "--quiet", "-o", "forge", str(self.bare), "work")
+        for key, value in (
+            ("user.name", "t"),
+            ("user.email", "t@example.com"),
+            ("commit.gpgsign", "false"),
+            ("core.hooksPath", str(self.root / ".git/hooks")),
+        ):
+            git(self.root, "config", key, value)
+        (self.root / ".specify").mkdir()
+        self.sha = self.commit('{"remote": "forge"}\n')
+        self.output = self.enterContext(patch("builtins.print"))
+        self.enterContext(patch.object(ci, "ROOT", self.root))
+        self.enterContext(
+            patch("tools.ci.Client", side_effect=AssertionError("GitHub client"))
+        )
+        self.result = (True, "3 tests passed with specify 1.0.13")
+        self.enterContext(patch.object(ci, "suite", side_effect=lambda *a: self.result))
+        self.run = self.enterContext(
+            patch("tools.ci.subprocess.run", wraps=subprocess.run)
+        )
+
+    def commit(self, settings):
+        (self.root / ".specify/git-flow.json").write_text(settings)
+        git(self.root, "add", ".")
+        git(self.root, "commit", "--quiet", "--allow-empty", "-m", "work")
+        git(self.root, "push", "--quiet", "forge", "HEAD:refs/heads/task/008-T006")
+        git(self.root, "checkout", "--quiet", "-B", "task/008-T006")
+        return git(self.root, "rev-parse", "HEAD")
+
+    def remote_note(self, sha):
+        return git(self.bare, "notes", "--ref=ci", "show", sha)
+
+    def remote_notes(self):
+        return git(self.bare, "notes", "--ref=ci", "list").splitlines()
+
+    def printed(self):
+        return "\n".join(str(c.args) for c in self.output.call_args_list)
+
+    def pushes(self):
+        return [c.args[0] for c in self.run.call_args_list if c.args[0][1] == "push"]
+
+    def clean(self):
+        self.assertFalse(
+            git(self.root, "for-each-ref", "--format=%(refname)", "refs/notes/")
+        )
+        self.assertNotIn("secret", self.printed())
+
+    def test_plain_remote_records_note_on_exact_commit(self):
+        self.assertEqual(ci.main([]), 0)
+        self.assertEqual(
+            self.remote_note(self.sha),
+            "ci/local: success · 3 tests passed with specify 1.0.13",
+        )
+        self.assertEqual(len(self.remote_notes()), 1)
+        self.assertIn(
+            "ci/local: success · 3 tests passed with specify 1.0.13", self.printed()
+        )
+        self.clean()
+
+    def test_rerun_replaces_note(self):
+        self.assertEqual(ci.main([]), 0)
+        self.result = (False, "The offline suite failed or skipped tests")
+        self.assertEqual(ci.main([]), 1)
+        self.assertEqual(
+            self.remote_note(self.sha),
+            "ci/local: failure · The offline suite failed or skipped tests",
+        )
+        self.assertEqual(len(self.remote_notes()), 1)
+        self.clean()
+
+    def test_notes_for_other_commits_are_preserved(self):
+        other = self.base / "other"
+        git(self.base, "clone", "--quiet", str(self.bare), "other")
+        for key, value in (("user.name", "o"), ("user.email", "o@example.com")):
+            git(other, "config", key, value)
+        git(other, "fetch", "--quiet", "origin", "task/008-T006")
+        git(other, "checkout", "--quiet", "FETCH_HEAD")
+        git(other, "commit", "--quiet", "--allow-empty", "-m", "other")
+        elsewhere = git(other, "rev-parse", "HEAD")
+        git(other, "push", "--quiet", "origin", "HEAD:refs/heads/other")
+        git(other, "notes", "--ref=ci", "add", "-m", "ci/local: success · 1", elsewhere)
+        git(other, "push", "--quiet", "origin", "refs/notes/ci")
+        self.assertEqual(ci.main([]), 0)
+        self.assertEqual(self.remote_note(elsewhere), "ci/local: success · 1")
+        self.assertTrue(self.remote_note(self.sha).startswith("ci/local: success"))
+        self.assertEqual(len(self.remote_notes()), 2)
+        self.clean()
+
+    def test_github_host_on_plain_remote_posts_no_status(self):
+        self.sha = self.commit('{"remote": "forge", "github": {"project": 1}}\n')
+        self.assertEqual(ci.main([]), 0)
+        self.assertTrue(self.remote_note(self.sha).startswith("ci/local: success"))
+        self.clean()
+
+    def test_rejected_notes_push_fails_without_retry(self):
+        hook = self.bare / "hooks/pre-receive"
+        hook.write_text("#!/bin/sh\necho secret refused >&2\nexit 1\n")
+        hook.chmod(0o755)
+        self.assertEqual(ci.main([]), 1)
+        self.assertEqual(len(self.pushes()), 1)
+        self.assertFalse(
+            git(self.bare, "for-each-ref", "--format=%(refname)", "refs/notes/")
+        )
+        self.assertIn("rejected", self.printed())
+        self.clean()
+
+    def test_concurrent_notes_update_is_not_clobbered(self):
+        def racing(args, **kwargs):
+            if args[:2] == ["git", "push"] and "refs/notes/ci" in args[-1]:
+                RUN(
+                    ["git", "update-ref", "refs/notes/ci", self.sha],
+                    cwd=self.bare,
+                    check=True,
+                )
+            return RUN(args, **kwargs)
+
+        self.run.side_effect = racing
+        self.assertEqual(ci.main([]), 1)
+        self.assertEqual(len(self.pushes()), 1)
+        self.assertEqual(git(self.bare, "rev-parse", "refs/notes/ci"), self.sha)
+        self.clean()
