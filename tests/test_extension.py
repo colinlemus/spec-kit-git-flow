@@ -21,7 +21,8 @@ class ExtensionTests(unittest.TestCase):
         self.agents = self.root / "AGENTS.md"
         self.agents.write_text("# Other instructions\n")
         self.workflow = self.root / ".github/workflows/speckit.yml"
-        self.config = self.root / ".specify/github-flow.json"
+        self.config = self.root / ".specify/git-flow.json"
+        self.legacy = self.root / ".specify/github-flow.json"
         self.feature = self.root / "specs/001-demo"
         self.feature.mkdir(parents=True)
         (self.feature / "spec.md").write_text("# Feature")
@@ -32,22 +33,81 @@ class ExtensionTests(unittest.TestCase):
 
     @patch("git_flow.configure")
     @patch("git_flow.sync")
-    @patch("git_flow.subprocess.run")
-    def test_cli_targets_the_consumers_origin(self, run, sync, configure):
-        run.return_value = Mock(returncode=0, stdout="git@github.com:demo/sample.git\n")
+    @patch.object(Git, "url", autospec=True)
+    def test_cli_targets_the_configured_remote(self, url, sync, configure):
+        url.return_value = "git@github.com:demo/sample.git"
+        self.config.write_text('{"remote": "upstream"}')
         with patch("git_flow.Path.cwd", return_value=self.root):
             for args in (["setup"], ["publish"]):
                 with patch("sys.argv", ["git_flow.py", *args]):
                     flow.main()
-            run.assert_not_called()
+            url.assert_not_called()
             for args in (["setup", "--github"], ["sync"]):
                 with patch("sys.argv", ["git_flow.py", *args]):
                     flow.main()
         self.assertEqual(configure.call_args.args[0].repo, "demo/sample")
         self.assertEqual(configure.call_args.args[1], self.root)
         sync.assert_called_once_with(self.root)
-        run.assert_called_once()
-        self.assertEqual(run.call_args.args[0], ["git", "remote", "get-url", "origin"])
+        url.assert_called_once()
+        self.assertEqual(url.call_args.args[0].remote, "upstream")
+
+    def test_setup_moves_the_legacy_project_into_git_flow_json(self):
+        self.config.write_text('{"remote": "upstream", "main": "trunk"}\n')
+        self.legacy.write_text('{"project": 11}\n')
+        with patch("builtins.print") as output:
+            flow.setup(self.root)
+        self.assertFalse(self.legacy.exists())
+        self.assertEqual(
+            json.loads(self.config.read_text()),
+            {"remote": "upstream", "main": "trunk", "github": {"project": 11}},
+        )
+        self.assertIn("Moved project 11", str(output.call_args_list))
+        first = self.config.read_bytes()
+        with patch("builtins.print") as output:
+            flow.setup(self.root)
+        self.assertEqual(self.config.read_bytes(), first)
+        self.assertNotIn("Moved", str(output.call_args_list))
+
+    def test_setup_migration_without_git_flow_json_and_with_the_same_project(self):
+        self.legacy.write_text('{"project": 11}')
+        flow.setup(self.root)
+        self.assertEqual(
+            json.loads(self.config.read_text()), {"github": {"project": 11}}
+        )
+        self.legacy.write_text('{"project": 11}')
+        before = self.config.read_bytes()
+        flow.setup(self.root)
+        self.assertFalse(self.legacy.exists())
+        self.assertEqual(self.config.read_bytes(), before)
+
+    def test_setup_refuses_unsafe_migrations_before_writing(self):
+        other = self.root / "other.json"
+        other.write_text('{"project": 11}')
+        cases = {
+            "conflict": ('{"github": {"project": 3}}', '{"project": 11}', "project 3"),
+            "invalid legacy": (None, '{"project": 0}', "github-flow.json"),
+            "invalid config": ('{"github": 3}', '{"project": 11}', "git-flow.json"),
+            "linked legacy": (None, other, "linked"),
+            "linked config": (other, '{"project": 11}', "linked"),
+        }
+        for case, (config, legacy, error) in cases.items():
+            with self.subTest(case=case):
+                for path, value in ((self.config, config), (self.legacy, legacy)):
+                    path.unlink(missing_ok=True)
+                    if isinstance(value, Path):
+                        path.symlink_to(value)
+                    elif value is not None:
+                        path.write_text(value)
+                rules = self.rules.read_bytes()
+                with self.assertRaisesRegex(ValueError, error):
+                    flow.setup(self.root)
+                self.assertEqual(self.rules.read_bytes(), rules)
+                self.assertTrue(self.legacy.is_symlink() or self.legacy.exists())
+                if isinstance(config, str):
+                    self.assertEqual(self.config.read_text(), config)
+                elif config is None:
+                    self.assertFalse(self.config.exists())
+                self.assertEqual(other.read_text(), '{"project": 11}')
 
     def configured_client(self):
         client = Mock(owner="demo")
@@ -268,9 +328,13 @@ class ExtensionTests(unittest.TestCase):
         client = Mock(repo="demo/sample")
         client.rest.return_value = {"variables": []}
         client.pages.return_value = []
+        self.config.write_text('{"remote": "upstream", "main": "trunk"}')
         with patch("git_flow.setup_board", return_value=7):
             flow.configure(client, self.root)
-        self.assertEqual(json.loads(self.config.read_text()), {"project": 7})
+        self.assertEqual(
+            json.loads(self.config.read_text()),
+            {"remote": "upstream", "main": "trunk", "github": {"project": 7}},
+        )
         self.assertNotIn("/actions/variables", str(client.rest.call_args_list[1:]))
         client.rest.assert_any_call(
             "POST", "/labels", {"name": "speckit", "color": "1864AB"}
@@ -282,7 +346,9 @@ class ExtensionTests(unittest.TestCase):
         with patch("git_flow.Board") as board, patch("builtins.print") as output:
             flow.configure(client, self.root)
         board.assert_called_once_with(client, 11, lifecycle=True)
-        self.assertEqual(json.loads(self.config.read_text()), {"project": 11})
+        self.assertEqual(
+            json.loads(self.config.read_text()), {"github": {"project": 11}}
+        )
         self.assertTrue(all(c.args[0] == "GET" for c in client.rest.call_args_list))
         self.assertIn("SPECKIT_PROJECT_TOKEN", str(output.call_args_list))
         client.rest.reset_mock()
@@ -296,13 +362,32 @@ class ExtensionTests(unittest.TestCase):
         client.rest.assert_not_called()
 
     def test_invalid_config_stops_before_remote_reads(self):
-        for text in ("{}", '{"project": 0}', '{"project": true}', "[1]", "nope"):
+        for text in (
+            '{"github": {}}',
+            '{"github": {"project": 0}}',
+            '{"github": {"project": true}}',
+            '{"project": 4}',
+            '{"remote": "-x"}',
+            "[1]",
+            "nope",
+        ):
             with self.subTest(text=text):
                 self.config.write_text(text)
                 client = Mock(repo="demo/sample")
-                with self.assertRaisesRegex(ValueError, "github-flow.json"):
+                with self.assertRaisesRegex(ValueError, "git-flow.json"):
                     flow.configure(client, self.root)
                 self.assertFalse(client.mock_calls)
+                self.assertEqual(self.config.read_text(), text)
+
+    def test_configure_refuses_a_linked_config(self):
+        target = self.root / "elsewhere.json"
+        target.write_text("{}")
+        self.config.symlink_to(target)
+        client = Mock(repo="demo/sample")
+        with self.assertRaisesRegex(ValueError, "linked"):
+            flow.configure(client, self.root)
+        self.assertFalse(client.mock_calls)
+        self.assertEqual(target.read_text(), "{}")
 
 
 def git(cwd, *args):
@@ -325,7 +410,7 @@ def git(cwd, *args):
 
 
 class SyncTests(unittest.TestCase):
-    """Sync reads only reviewed main and lets only the owner write."""
+    """Sync runs the GitHub host only when main configures it."""
 
     def setUp(self):
         base = Path(self.enterContext(TemporaryDirectory())).resolve()
@@ -333,131 +418,167 @@ class SyncTests(unittest.TestCase):
         git(base, "init", "--quiet", "--bare", "-b", "main", str(origin))
         self.root = base / "work"
         git(base, "clone", "--quiet", str(origin), str(self.root))
-        feature = self.root / "specs/001-demo"
-        feature.mkdir(parents=True)
-        (feature / "spec.md").write_text("# Demo")
-        (feature / "tasks.md").write_text("- [ ] T001 Reviewed\n")
+        self.feature = self.root / "specs/001-demo"
+        self.feature.mkdir(parents=True)
+        (self.feature / "spec.md").write_text("# Demo")
+        (self.feature / "tasks.md").write_text("- [ ] T001 Reviewed\n")
         (self.root / ".specify").mkdir()
-        (self.root / ".specify/github-flow.json").write_text('{"project": 4}\n')
+        self.config = self.root / ".specify/git-flow.json"
+        self.legacy = self.root / ".specify/github-flow.json"
+        self.config.write_text('{"github": {"project": 4}}\n')
         git(self.root, "add", ".")
         git(self.root, "commit", "--quiet", "-m", "publish")
         git(self.root, "push", "--quiet", "origin", "HEAD:main")
         self.main = git(self.root, "rev-parse", "HEAD")
-        (feature / "tasks.md").write_text("- [ ] T001 Draft\n- [ ] T002 Local only\n")
+        (self.feature / "tasks.md").write_text(
+            "- [ ] T001 Draft\n- [ ] T002 Local only\n"
+        )
         git(self.root, "commit", "--quiet", "-am", "unpushed draft")
-        (self.root / ".specify/github-flow.json").write_text('{"project": 9}\n')
+        self.config.write_text('{"github": {"project": 9}}\n')
         self.client = Mock(repo="demo/sample", owner="demo")
         self.client.login.return_value = "DeMo"
         self.github = self.enterContext(
             patch("git_flow.Client", return_value=self.client)
         )
-        self.enterContext(
-            patch.object(Git, "url", return_value="git@github.com:demo/sample.git")
-        )
+        self.url = "git@github.com:demo/sample.git"
+        self.enterContext(patch.object(Git, "url", side_effect=lambda: self.url))
         self.origin = origin
+        self.issues = self.enterContext(patch("git_flow.issues", return_value={}))
         self.flow_sync = self.enterContext(patch("git_flow.flow_sync"))
         self.board = self.enterContext(patch("git_flow.Board"))
-        self.enterContext(patch("builtins.print"))
+        self.output = self.enterContext(patch("builtins.print"))
 
     def task_branches(self):
         return git(
             self.origin, "for-each-ref", "--format=%(refname)", "refs/heads/task/"
         )
 
+    def publish(self, tasks=None, config=None, legacy=None):
+        """Replace main with reviewed tasks and host configuration."""
+        git(self.root, "reset", "--quiet", "--hard", self.main)
+        if tasks is not None:
+            (self.feature / "tasks.md").write_text(tasks)
+        for path, text in ((self.config, config), (self.legacy, legacy)):
+            if text is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_text(text)
+        git(self.root, "add", "--all", ".")
+        git(self.root, "commit", "--quiet", "--allow-empty", "-m", "publish")
+        git(self.root, "push", "--quiet", "--force", "origin", "HEAD:main")
+
+    def assert_no_github_writes(self):
+        self.flow_sync.assert_not_called()
+        self.assertEqual(self.task_branches(), "")
+
     def test_sync_reads_reviewed_main_not_the_working_tree(self):
         flow.sync(self.root)
-        self.github.assert_called_once_with("demo/sample")
-        client, board, tasks = self.flow_sync.call_args.args
+        self.github.assert_called_with("demo/sample")
+        client, board, tasks, known = self.flow_sync.call_args.args
         self.assertIs(client, self.client)
         self.assertEqual([t.text for t in tasks], ["Reviewed"])
         self.board.assert_called_once_with(self.client, 4, lifecycle=True)
         self.assertIs(board, self.board.return_value)
+        self.assertIs(known, self.issues.return_value)
+        self.issues.assert_called_once_with(self.client)
         self.assertEqual(
             git(self.origin, "rev-parse", "refs/heads/task/001-T001"), self.main
         )
         self.assertEqual(self.task_branches(), "refs/heads/task/001-T001")
+        self.assertNotIn("github.com", str(self.output.call_args_list))
 
     def test_only_the_owner_can_sync(self):
         self.client.login.return_value = "collaborator"
         with self.assertRaisesRegex(ValueError, "owner"):
             flow.sync(self.root)
-        self.assertEqual(git(self.root, "for-each-ref", "refs/git-flow"), "")
-        self.assertEqual(self.task_branches(), "")
-        self.flow_sync.assert_not_called()
+        self.assert_no_github_writes()
         self.board.assert_not_called()
+        self.issues.assert_not_called()
         self.assertEqual(self.client.mock_calls, [unittest.mock.call.login()])
 
-    def test_other_hosts_sync_with_git_only(self):
-        with (
-            patch.object(Git, "url", return_value=str(self.origin)),
-            patch("git_flow.Client", side_effect=AssertionError("GitHub client")),
-        ):
-            flow.sync(self.root)
-        self.flow_sync.assert_not_called()
-        self.board.assert_not_called()
+    def test_a_github_remote_without_the_host_syncs_with_git_only(self):
+        for config in (None, '{"remote": "origin"}'):
+            with self.subTest(config=config):
+                self.publish(config=config)
+                with patch("git_flow.Client", side_effect=AssertionError("client")):
+                    flow.sync(self.root)
+                self.issues.assert_not_called()
+                self.flow_sync.assert_not_called()
+                self.board.assert_not_called()
+                self.assertEqual(self.task_branches(), "refs/heads/task/001-T001")
+                git(self.origin, "update-ref", "-d", "refs/heads/task/001-T001")
+
+    def test_the_host_needs_a_github_remote_before_any_write(self):
+        for url in (None, "https://gitlab.com/demo/sample.git"):
+            with self.subTest(url=url):
+                self.url = url or str(self.origin)
+                with (
+                    patch("git_flow.Client", side_effect=AssertionError("client")),
+                    self.assertRaisesRegex(ValueError, "GitHub.com"),
+                ):
+                    flow.sync(self.root)
+                self.assert_no_github_writes()
+                self.board.assert_not_called()
+                self.issues.assert_not_called()
+
+    def test_legacy_config_on_main_still_runs_the_host_with_a_warning(self):
+        self.publish(legacy='{"project": 6}\n')
+        flow.sync(self.root)
+        self.board.assert_called_once_with(self.client, 6, lifecycle=True)
+        self.flow_sync.assert_called_once()
+        self.assertIn("run setup", str(self.output.call_args_list))
         self.assertEqual(self.task_branches(), "refs/heads/task/001-T001")
 
-    def test_missing_config_on_main_syncs_without_a_board(self):
-        git(self.root, "rm", "--quiet", "-f", ".specify/github-flow.json")
-        git(self.root, "commit", "--quiet", "-m", "drop config")
-        git(self.root, "push", "--quiet", "origin", "HEAD:main")
+    def test_the_host_key_wins_over_the_legacy_file(self):
+        self.publish(config='{"github": {"project": 4}}', legacy='{"project": 6}')
         flow.sync(self.root)
-        self.board.assert_not_called()
-        self.assertIsNone(self.flow_sync.call_args.args[1])
+        self.board.assert_called_once_with(self.client, 4, lifecycle=True)
+
+    def test_tasks_with_closed_issues_get_no_branch(self):
+        self.publish(
+            tasks="- [ ] T001 Closed\n- [ ] T002 Open\n- [ ] T003 New\n",
+            config='{"github": {"project": 4}}',
+        )
+        self.issues.return_value = {
+            "001:T001": {"state": "closed"},
+            "001:T002": {"state": "open"},
+        }
+        flow.sync(self.root)
+        self.assertEqual(
+            self.task_branches().split(),
+            ["refs/heads/task/001-T002", "refs/heads/task/001-T003"],
+        )
+        self.assertIs(self.flow_sync.call_args.args[3], self.issues.return_value)
+
+    def test_unreadable_github_state_stops_before_branches(self):
+        for target in ("board", "issues"):
+            with self.subTest(target=target):
+                failing = getattr(self, target)
+                failing.side_effect = RuntimeError(target)
+                with self.assertRaisesRegex(RuntimeError, target):
+                    flow.sync(self.root)
+                failing.side_effect = None
+                self.assert_no_github_writes()
 
     def test_unsafe_or_invalid_main_stops_before_remote_writes(self):
         cases = {
-            "config": ('{"project": -1}', ValueError),
-            "link": (None, ValueError),
+            "config": {"config": '{"github": {"project": -1}}'},
+            "legacy": {"legacy": '{"project": "4"}'},
+            "tasks": {"tasks": "- [ ] T001 Work (depends on T009)\n"},
+            "link": None,
         }
-        for case, (config, error) in cases.items():
+        for case, changes in cases.items():
             with self.subTest(case=case):
-                git(self.root, "reset", "--quiet", "--hard", self.main)
-                if config:
-                    (self.root / ".specify/github-flow.json").write_text(config)
-                else:
+                if changes is None:
+                    git(self.root, "reset", "--quiet", "--hard", self.main)
                     (self.root / "specs/002-link").symlink_to("001-demo")
-                git(self.root, "add", ".")
-                git(self.root, "commit", "--quiet", "-m", case)
-                git(self.root, "push", "--quiet", "--force", "origin", "HEAD:main")
-                with self.assertRaises(error):
+                    git(self.root, "add", ".")
+                    git(self.root, "commit", "--quiet", "-m", case)
+                    git(self.root, "push", "--quiet", "--force", "origin", "HEAD:main")
+                else:
+                    self.publish(**changes)
+                with self.assertRaises(ValueError):
                     flow.sync(self.root)
-                self.flow_sync.assert_not_called()
+                self.github.assert_not_called()
                 self.board.assert_not_called()
-                self.assertEqual(self.task_branches(), "")
-
-
-class RunSyncTests(unittest.TestCase):
-    def test_board_is_optional_and_catalog_is_validated_before_reads(self):
-        client = Mock(repo="demo/sample", owner="demo")
-        specs = Path(self.enterContext(TemporaryDirectory())) / "specs"
-        folder = specs / "001-demo"
-        folder.mkdir(parents=True)
-        (folder / "spec.md").write_text("# Demo")
-        (folder / "tasks.md").write_text("- [ ] T001 Work")
-        with (
-            patch("git_flow.flow_sync") as sync,
-            patch("git_flow.Board") as board,
-            patch("builtins.print") as output,
-        ):
-            flow.run_sync(client, specs, None)
-        board.assert_not_called()
-        self.assertIsNone(sync.call_args.args[1])
-        self.assertIn("skipping board", str(output.call_args_list))
-        with (
-            patch("git_flow.flow_sync") as sync,
-            patch("git_flow.Board") as board,
-        ):
-            flow.run_sync(client, specs, 4)
-        board.assert_called_once_with(client, 4, lifecycle=True)
-        self.assertIs(sync.call_args.args[1], board.return_value)
-        (folder / "tasks.md").write_text("- [ ] T001 Work (depends on T009)")
-        with (
-            patch("git_flow.flow_sync") as sync,
-            patch("git_flow.Board") as board,
-            self.assertRaises(ValueError),
-        ):
-            flow.run_sync(client, specs, 4)
-        board.assert_not_called()
-        sync.assert_not_called()
-        self.assertFalse(client.mock_calls)
+                self.assert_no_github_writes()
