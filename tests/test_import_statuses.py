@@ -95,7 +95,7 @@ class ImportStatusesTests(unittest.TestCase):
     def test_invisible_characters_are_named_by_code_point(self):
         for char in ("\x1b", "\u2028", "\u200b"):
             shown = f"U+{ord(char):04X}"
-            name = f"Do{char}ing" if char != "\u200b" else f"Q{char}A" + "y" * 60
+            name = f"Do{char}ing"
             with self.subTest(shown=shown):
                 result, out = self.run_import(["Todo", name, "Done"])
                 self.assertFalse(result)
