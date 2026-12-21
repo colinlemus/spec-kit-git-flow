@@ -111,7 +111,9 @@ class ExtensionTests(unittest.TestCase):
                 if not isinstance(action, argparse._HelpAction):
                     self.assertTrue(action.help, f"{name} {action.dest}")
                     options.add(action.dest)
-        self.assertEqual(options, {"github", "gitlab", "project", "json", "key"})
+        self.assertEqual(
+            options, {"github", "gitlab", "project", "board", "json", "key"}
+        )
 
     def test_review_before_pushing_says_to_push_first(self):
         git = Mock(main="main", remote="origin")
@@ -630,6 +632,21 @@ class ProjectStatusesTests(unittest.TestCase):
         self.assertEqual(
             json.loads(self.config.read_text()), {"github": {"project": 5}}
         )
+
+    def test_a_configured_gitlab_host_is_refused_before_github(self):
+        text = '{"gitlab": {"board": 3}}'
+        self.config.write_text(text)
+        client = self.client(CUSTOM)
+        for project in (None, 5):
+            with (
+                self.subTest(project=project),
+                self.assertRaisesRegex(
+                    ValueError, "Configure one host: .* GitLab board 3"
+                ),
+            ):
+                flow.configure(client, self.root, project=project)
+        self.assertFalse(client.mock_calls)
+        self.assertEqual(self.config.read_text(), text)
 
     def test_an_existing_statuses_key_is_never_reimported(self):
         self.config.write_text(json.dumps({"statuses": {"progress": "Doing"}}))
