@@ -262,16 +262,16 @@ class Board:
         return [name for name in self._names if name != OPEN and name in self.lists]
 
     def status(self, issue) -> str:
-        """Return done for closed issues, else the highest status label, Open or ""."""
+        """Return the highest status label, else done for closed issues, Open or ""."""
         self._loaded()
         _, state, labels = _issue(issue)
-        if state == "closed":
-            return self._done
         carried = [
             name for name in self._labels() if name != self._done and name in labels
         ]
         if carried:
             return max(carried, key=self._rank)
+        if state == "closed":
+            return self._done
         return OPEN if self._rank(OPEN) >= 0 else ""
 
     def held(self, issue) -> bool:

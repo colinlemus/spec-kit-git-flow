@@ -518,16 +518,16 @@ class BoardSyncTests(unittest.TestCase):
                 self.assertEqual(self.reads, ["repos/demo/tools/issues"])
                 self.assertFalse(self.writes)
 
-    def test_checked_open_issue_finishes_reads_then_moves_card_and_closes(self):
+    def test_checked_open_issue_finishes_reads_then_closes_and_moves_card(self):
         self.tasks.write_text("- [x] T001 First")
         self.main()
         self.assertEqual(len(self.pages), 100)
         self.assertEqual(
             self.writes,
             [
-                ("POST", "graphql", 100),
                 ("POST", "repos/demo/tools/issues/1/comments", 100),
                 ("PATCH", "repos/demo/tools/issues/1", 100),
+                ("POST", "graphql", 100),
             ],
         )
 
