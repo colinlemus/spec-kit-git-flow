@@ -264,3 +264,58 @@ class Git:
             self.run("update-ref", "-d", temp, check=False)
         self.run("update-ref", private, head)
         return True
+
+    def created(self, blob):
+        """Return the task branches a note records as created at its commit.
+
+        Only lines that are exactly "created task/NNN-TXXX" count.
+        """
+        return {
+            line.removeprefix("created ")
+            for line in self.note(blob).splitlines()
+            if line.startswith("created ") and TASK.fullmatch(line[8:])
+        }
+
+    def record_created(self, sha, names):
+        """Append a created line per new task branch to sha's note, pushed under a lease.
+
+        Returns False without writing when every branch is already recorded.
+        """
+        if not SHA.fullmatch(sha) or not all(TASK.fullmatch(n) for n in names):
+            raise ValueError("Refusing to record task branches")
+        notes = self.notes()
+        known = self.created(notes[sha]) if sha in notes else set()
+        lines = [f"created {name}" for name in names if name not in known]
+        if not lines:
+            return False
+        if self.run("var", "GIT_COMMITTER_IDENT", check=False).returncode:
+            raise ValueError(
+                "Set Git user.name and user.email; sync records new task branches "
+                f"in {NOTES}"
+            )
+        private = f"{self.refs}/notes/git-flow"
+        base = self.resolve(private) or ""
+        temp = f"{NOTES}-sync-{os.getpid()}"
+        try:
+            self.run("update-ref", "-d", temp)
+            if base:
+                self.run("update-ref", temp, base)
+            self.run("notes", f"--ref={temp}", "append", "-m", "\n".join(lines), sha)
+            head = self.resolve(temp)
+            result = self.run(
+                "push",
+                "--quiet",
+                "--no-follow-tags",
+                "--no-recurse-submodules",
+                f"--force-with-lease={NOTES}:{base}",
+                self.remote,
+                f"{head}:{NOTES}",
+                check=False,
+                timeout=120,
+            )
+            if result.returncode:
+                raise ValueError("notes push was rejected; rerun sync")
+        finally:
+            self.run("update-ref", "-d", temp, check=False)
+        self.run("update-ref", private, head)
+        return True

@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import subprocess
 import unittest
 from contextlib import redirect_stdout
@@ -124,6 +125,23 @@ class Repository(unittest.TestCase):
 
     def printed(self):
         return [" ".join(map(str, c.args)) for c in self.output.call_args_list]
+
+    def stdout(self, command, *args, **kwargs):
+        stdout = io.StringIO()
+        with patch("builtins.print", PRINT), redirect_stdout(stdout):
+            command(self.root, *args, **kwargs)
+        return stdout.getvalue()
+
+    def remote_note_text(self, sha):
+        return git(self.origin, "notes", "--ref=git-flow", "show", sha)
+
+    def checked_work(self, name, tasks):
+        (self.feature / "tasks.md").write_text(tasks)
+        git(self.root, "commit", "--quiet", "-am", f"{name} implement")
+        tip = git(self.root, "rev-parse", "HEAD")
+        git(self.root, "push", "--quiet", "origin", f"{tip}:refs/heads/{name}")
+        git(self.root, "reset", "--quiet", "--hard", self.main)
+        return tip
 
 
 class StatusTableTests(Repository):
@@ -260,6 +278,7 @@ class StatusCommandTests(Repository):
                 "stage": "backlog",
                 "branch": "task/001-T003",
                 "blocked_by": ["001:T001"],
+                "checked_on_branch": False,
             },
         )
         self.assertEqual(rows[1]["status"], "Done")
@@ -268,12 +287,6 @@ class StatusCommandTests(Repository):
     def configure(self, statuses):
         path = self.root / ".specify/git-flow.json"
         path.write_text(json.dumps({"statuses": statuses}))
-
-    def stdout(self, command, *args, **kwargs):
-        stdout = io.StringIO()
-        with patch("builtins.print", PRINT), redirect_stdout(stdout):
-            command(self.root, *args, **kwargs)
-        return stdout.getvalue()
 
     def test_output_without_statuses_is_unchanged(self):
         self.work("task/001-T001")
@@ -372,6 +385,45 @@ class StatusCommandTests(Repository):
         )
         self.assertTrue(lines[-1].endswith("1 Done"))
 
+    def test_task_checked_on_its_branch_is_warned_and_keeps_its_stage(self):
+        self.checked_work("task/001-T001", TASKS.replace("[ ] T001", "[X] T001"))
+        self.remote_note(
+            self.checked_work("task/001-T003", TASKS.replace("[ ] T003", "[x] T003"))
+        )
+        self.checked_work("task/001-T004", TASKS + "- [ ] T005 Added\n")
+        warning = (
+            "warning: {} is checked on {}; uncheck it there before merging"
+        ).format
+        expected = [
+            warning("001:T001", "task/001-T001"),
+            warning("001:T003", "task/001-T003"),
+        ]
+        lines = self.stdout(flow.status).splitlines()
+        self.assertEqual([line for line in lines if "warning" in line], expected)
+        self.assertIn("001:T001  In Progress        task/001-T001", lines)
+        self.assertIn(
+            "001:T003  Code Review        task/001-T003  blocked by 001:T001", lines
+        )
+        sync = self.stdout(flow.sync).splitlines()
+        self.assertEqual([line for line in sync if "warning" in line], expected)
+        rows = json.loads(self.stdout(flow.status, as_json=True))
+        self.assertEqual(
+            [row["checked_on_branch"] for row in rows], [True, False, True, False]
+        )
+
+    def test_merged_missing_or_malformed_tasks_on_a_branch_are_not_warned(self):
+        tip = self.checked_work("task/001-T001", TASKS.replace("[ ] T001", "[X] T001"))
+        self.merge(tip, "Merge branch 'task/001-T001'")
+        self.checked_work("task/001-T003", "- [x] T003\n")
+        (self.feature / "tasks.md").unlink()
+        git(self.root, "commit", "--quiet", "-am", "drop tasks")
+        git(self.root, "push", "--quiet", "origin", "HEAD:refs/heads/task/001-T004")
+        git(self.root, "reset", "--quiet", "--hard", self.main)
+        output = self.stdout(flow.status)
+        self.assertNotIn("warning", output)
+        self.assertIn("001:T003  In Progress", output)
+        self.assertIn("001:T004  In Progress", output)
+
     def test_cli_parses_status_and_review(self):
         for argv, call in (
             (["status"], ("status", (self.root,), {"as_json": False})),
@@ -409,6 +461,16 @@ class ReviewTests(Repository):
                 flow.review(self.root, key)
         self.assertEqual(pushes(), [])
         self.assertEqual(self.remote_notes(), "")
+
+    def test_done_task_message_says_done_is_final(self):
+        self.work("task/001-T002")
+        with self.assertRaises(ValueError) as caught:
+            flow.review(self.root, "001:T002")
+        message = str(caught.exception)
+        self.assertIn("001:T002 is checked on main", message)
+        self.assertIn("Done is final", message)
+        self.assertIn("uncheck its box on main through review", message)
+        self.assertNotIn("push new commits", message)
 
     def test_records_review_once_and_rerun_is_a_no_op(self):
         tip = self.work("task/001-T001")
@@ -474,6 +536,180 @@ class ReviewTests(Repository):
         self.assertNotEqual(self.note(self.main), "")
         with self.assertRaises(subprocess.CalledProcessError):
             self.note(tip)
+
+
+class CreationRecordTests(Repository):
+    BRANCHES = ("task/001-T001", "task/001-T003", "task/001-T004")
+
+    def newer_main(self):
+        base = self.main
+        self.advance(self.commit([base], "Their work"))
+        return base, self.main
+
+    def pull_merge(self, base, created):
+        local = self.commit([base], "Local work")
+        self.advance(self.commit([local, created], "Merge branch 'main' of origin"))
+
+    def open_statuses(self):
+        return [self.statuses()[key] for key in ("001:T001", "001:T003", "001:T004")]
+
+    def test_pull_merged_main_keeps_recorded_branches_in_backlog(self):
+        base, created = self.newer_main()
+        flow.sync(self.root)
+        self.pull_merge(base, created)
+        self.assertEqual(self.open_statuses(), ["Backlog"] * 3)
+
+    def test_fast_forward_of_a_branch_that_merged_main_keeps_backlog(self):
+        base, created = self.newer_main()
+        flow.sync(self.root)
+        feature = self.commit([base], "Feature")
+        self.advance(self.commit([feature, created], "Merge branch 'main'"))
+        self.assertEqual(self.open_statuses(), ["Backlog"] * 3)
+
+    def test_branches_without_a_record_keep_todays_rules(self):
+        base, created = self.newer_main()
+        for name in self.BRANCHES:
+            self.work(name, count=0)
+        self.pull_merge(base, created)
+        self.assertEqual(self.open_statuses(), ["Ready for Testing"] * 3)
+
+    def test_only_exact_lines_for_the_branch_count(self):
+        base, created = self.newer_main()
+        for name in self.BRANCHES:
+            self.work(name, count=0)
+        self.remote_note(
+            created,
+            "created task/001-T001 now\ncreated: task/001-T004\n"
+            "review\ncreated task/001-T003",
+        )
+        self.pull_merge(base, created)
+        self.assertEqual(
+            self.open_statuses(), ["Ready for Testing", "Backlog", "Ready for Testing"]
+        )
+
+    def test_recorded_branch_with_merged_work_is_ready(self):
+        base, created = self.newer_main()
+        flow.sync(self.root)
+        self.pull_merge(base, created)
+        tip = self.work("task/001-T001", start=created)
+        self.merge(tip, "Merge branch 'task/001-T001'")
+        self.assertEqual(
+            self.open_statuses(), ["Ready for Testing", "Backlog", "Backlog"]
+        )
+
+    def test_sync_appends_creation_lines_and_pushes_only_the_note(self):
+        self.remote_note(self.main, "ci: ok")
+        before = git(self.origin, "rev-parse", "refs/notes/git-flow")
+        pushes = self.pushes()
+        flow.sync(self.root)
+        self.assertEqual(
+            self.remote_note_text(self.main),
+            "ci: ok\n\n" + "\n".join(f"created {name}" for name in self.BRANCHES),
+        )
+        commands = pushes()
+        self.assertEqual(len(commands), 4)
+        note = commands[0]
+        self.assertTrue(note[-1].endswith(":refs/notes/git-flow"))
+        self.assertIn(f"--force-with-lease=refs/notes/git-flow:{before}", note)
+        self.assertIn("--no-follow-tags", note)
+        for command in commands:
+            self.assertFalse({"--force", "-f", "--mirror", "--delete"} & set(command))
+            self.assertFalse(any(arg.startswith("+") for arg in command))
+        self.assertEqual(
+            git(self.origin, "for-each-ref", "--format=%(refname)").split(),
+            ["refs/heads/main"]
+            + [f"refs/heads/{name}" for name in self.BRANCHES]
+            + ["refs/notes/git-flow"],
+        )
+        self.assertEqual(git(self.root, "for-each-ref", "refs/notes/"), "")
+        flow.sync(self.root)
+        self.assertEqual(len(pushes()), 4)
+
+    def test_recreated_branch_is_not_recorded_twice(self):
+        flow.sync(self.root)
+        note = self.remote_notes()
+        self.delete("task/001-T003")
+        pushes = self.pushes()
+        flow.sync(self.root)
+        self.assertEqual(len(pushes()), 1)
+        self.assertEqual(self.remote_notes(), note)
+        self.publish(TASKS + "- [ ] T005 New\n")
+        flow.sync(self.root)
+        self.assertEqual(self.remote_note_text(self.main), "created task/001-T005")
+
+    def test_concurrent_notes_update_is_rejected_and_creates_nothing(self):
+        other = clone(self.base, self.origin, "other")
+        fetch = Git.fetch
+
+        def race(repo):
+            sha = fetch(repo)
+            git(other, "notes", "--ref=git-flow", "add", "-m", "review", self.main)
+            git(other, "push", "--quiet", "origin", "refs/notes/git-flow")
+            return sha
+
+        pushes = self.pushes()
+        with (
+            patch.object(Git, "fetch", race),
+            self.assertRaisesRegex(ValueError, "notes push was rejected; rerun sync"),
+        ):
+            flow.sync(self.root)
+        self.assertEqual(len(pushes()), 1)
+        self.assertEqual(self.remote_branches(), {"refs/heads/main"})
+        self.assertEqual(
+            self.remote_notes(), git(other, "rev-parse", "refs/notes/git-flow")
+        )
+        self.assertEqual(git(self.root, "for-each-ref", "refs/notes/"), "")
+
+    def test_missing_identity_is_refused_before_any_push(self):
+        git(self.root, "config", "--unset", "user.name")
+        git(self.root, "config", "--unset", "user.email")
+        git(self.root, "config", "user.useConfigOnly", "true")
+        pushes = self.pushes()
+        isolated = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        with (
+            patch.dict(os.environ, isolated),
+            self.assertRaisesRegex(ValueError, "user.name and user.email"),
+        ):
+            flow.sync(self.root)
+        self.assertEqual(pushes(), [])
+        self.assertEqual(self.remote_branches(), {"refs/heads/main"})
+
+
+class GuidanceTests(unittest.TestCase):
+    def test_guidance_says_done_is_final_and_names_the_review_command(self):
+        text = " ".join(flow.GUIDANCE.split())
+        self.assertIn(
+            "Done is final: to reopen a Done task, uncheck its box on main "
+            "through review",
+            text,
+        )
+        self.assertIn("new commits on the task branch reopen a merged task", text)
+        self.assertNotIn("To reopen, push new commits", text)
+        self.assertIn("`/speckit.git-flow.review KEY`", text)
+        self.assertIn(
+            "`python3 -B .specify/extensions/git-flow/git_flow.py review KEY`", text
+        )
+        self.assertNotIn("`git_flow.py", text)
+        self.assertIn("Do not check task boxes on task branches", text)
+        self.assertIn("/speckit-implement", text)
+
+    def test_setup_upgrades_the_1_1_guidance_in_place(self):
+        old = flow.RELEASED_GUIDANCE[-1]
+        self.assertIn("To reopen, push new commits to the task branch.", old)
+        self.assertTrue(old.startswith("## Spec Kit Git Flow\n"))
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        agents = root / "AGENTS.md"
+        rules = root / ".specify/memory/constitution.md"
+        rules.parent.mkdir(parents=True)
+        agents.write_text("# Rules\n\n" + old + "\nLocal note.\n")
+        rules.write_text(old)
+        with patch("builtins.print") as output:
+            flow.setup(root)
+        self.assertEqual(
+            agents.read_text(), "# Rules\n\n" + flow.GUIDANCE + "\nLocal note.\n"
+        )
+        self.assertEqual(rules.read_text(), flow.GUIDANCE)
+        self.assertNotIn("customized", str(output.call_args_list))
 
 
 if __name__ == "__main__":

@@ -76,7 +76,11 @@ class Repository(unittest.TestCase):
         run = self.enterContext(
             patch("spec_kit_git_flow.git.subprocess.run", wraps=subprocess.run)
         )
-        return lambda: [c.args[0] for c in run.call_args_list if c.args[0][1] == "push"]
+        return lambda: [
+            c.args[0]
+            for c in run.call_args_list
+            if c.args[0][1] == "push" and "refs/notes/" not in c.args[0][-1]
+        ]
 
     def printed(self):
         return "\n".join(str(c.args) for c in self.output.call_args_list)
@@ -164,7 +168,10 @@ class SyncTests(Repository):
     def test_rejected_push_is_reported_and_not_retried(self):
         log = self.base / "attempts"
         hook = self.origin / "hooks/pre-receive"
-        hook.write_text(f'#!/bin/sh\necho attempt >> "{log}"\nexit 1\n')
+        hook.write_text(
+            "#!/bin/sh\ngrep -q refs/heads/ || exit 0\n"
+            f'echo attempt >> "{log}"\nexit 1\n'
+        )
         hook.chmod(0o755)
         pushes = self.pushes()
         with self.assertRaisesRegex(
@@ -251,7 +258,13 @@ class PushFlagTests(Repository):
         git(self.root, "config", "user.email", "t@example.com")
         git(self.root, "config", "push.followTags", "true")
         git(self.root, "tag", "--annotate", "-m", "mine", "v9", self.main)
-        pushes = self.pushes()
+        run = self.enterContext(
+            patch("spec_kit_git_flow.git.subprocess.run", wraps=subprocess.run)
+        )
+
+        def pushes():
+            return [c.args[0] for c in run.call_args_list if c.args[0][1] == "push"]
+
         flow.sync(self.root)
         git(self.root, "commit", "--quiet", "--allow-empty", "-m", "work")
         work = git(self.root, "rev-parse", "HEAD")
@@ -265,7 +278,9 @@ class PushFlagTests(Repository):
             "HEAD:refs/heads/task/001-T001",
         )
         flow.review(self.root, "001:T001")
-        self.assertEqual(len(pushes()), 3)
+        targets = [command[-1] for command in pushes()]
+        self.assertEqual(sum("refs/notes/git-flow" in t for t in targets), 2)
+        self.assertTrue(any("refs/heads/task/" in t for t in targets))
         for command in pushes():
             self.assertIn("--no-follow-tags", command)
             self.assertIn("--no-recurse-submodules", command)
