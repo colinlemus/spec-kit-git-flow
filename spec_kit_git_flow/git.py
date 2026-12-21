@@ -1,6 +1,7 @@
 """Host-neutral Git access: fetch reviewed main and create task branches."""
 
 import io
+import os
 import re
 import subprocess
 import tarfile
@@ -12,6 +13,12 @@ from .config import PATH
 
 SHA = re.compile(r"[0-9a-f]{40}")
 TASK = re.compile(r"task/[0-9]{3,}-[A-Z][0-9]{2,}")
+NOTES = "refs/notes/git-flow"
+
+
+def reviewed(note):
+    """Return whether a note has a line that is exactly review."""
+    return "review" in note.splitlines()
 
 
 class Git:
@@ -117,3 +124,83 @@ class Git:
         if result.returncode:
             raise ValueError(f"push of {name} was rejected; rerun sync")
         self.run("update-ref", f"{self.refs}/heads/{name}", sha)
+
+    def resolve(self, ref):
+        """Return the commit a ref names, or None when it is absent."""
+        name = f"{ref}^{{commit}}"
+        result = self.run("rev-parse", "--verify", "--quiet", name, check=False)
+        sha = result.stdout.decode().strip()
+        return sha if SHA.fullmatch(sha) else None
+
+    def history(self, sha):
+        """Return main's first-parent commits and the subjects of its merges."""
+        rows = self.run(
+            "rev-list", "--first-parent", "--format=%H%x00%P%x00%s", sha, timeout=120
+        ).stdout.decode("utf-8", "replace")
+        chain, subjects = set(), []
+        for line in rows.splitlines():
+            if "\0" not in line:
+                continue
+            commit, parents, subject = line.split("\0", 2)
+            chain.add(commit)
+            if " " in parents:
+                subjects.append(subject)
+        return chain, subjects
+
+    def ahead(self, base, tip):
+        """Count the commits on tip that are not on base."""
+        count = self.run("rev-list", "--count", f"{base}..{tip}").stdout.decode()
+        return int(count)
+
+    def notes(self):
+        """Map annotated commits to note blobs in the fetched git-flow notes."""
+        tip = self.resolve(f"{self.refs}/notes/git-flow")
+        if tip is None:
+            return {}
+        rows = self.run("ls-tree", "-r", "-z", tip).stdout.decode()
+        notes = {}
+        for row in rows.split("\0"):
+            info, _, path = row.partition("\t")
+            parts = info.split()
+            commit = path.replace("/", "")
+            if len(parts) == 3 and parts[1] == "blob" and SHA.fullmatch(commit):
+                notes[commit] = parts[2]
+        return notes
+
+    def note(self, blob):
+        return self.run("cat-file", "blob", blob).stdout.decode("utf-8", "replace")
+
+    def add_review(self, sha):
+        """Append review to a commit's note and push it under a lease.
+
+        Returns False without writing when the note already has review.
+        """
+        if not SHA.fullmatch(sha):
+            raise ValueError(f"Refusing to review {sha!r}")
+        notes = self.notes()
+        if sha in notes and reviewed(self.note(notes[sha])):
+            return False
+        private = f"{self.refs}/notes/git-flow"
+        base = self.resolve(private) or ""
+        temp = f"{NOTES}-review-{os.getpid()}"
+        try:
+            self.run("update-ref", "-d", temp)
+            if base:
+                self.run("update-ref", temp, base)
+            self.run("notes", f"--ref={temp}", "append", "-m", "review", sha)
+            head = self.resolve(temp)
+            result = self.run(
+                "push",
+                "--quiet",
+                f"--force-with-lease={NOTES}:{base}",
+                self.remote,
+                f"{head}:{NOTES}",
+                check=False,
+                timeout=120,
+            )
+            if result.returncode:
+                raise ValueError("notes push was rejected; rerun review")
+        finally:
+            self.run("update-ref", "-d", temp, check=False)
+        self.run("update-ref", private, head)
+        return True
