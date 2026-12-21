@@ -4,6 +4,7 @@ from unittest.mock import Mock, patch
 from spec_kit_git_flow.github.board import STATUSES
 from spec_kit_git_flow.github.client import Client
 from spec_kit_git_flow.github.setup_board import main, setup_board
+from spec_kit_git_flow.stages import names
 
 
 def projects(*nodes, cursor=None):
@@ -145,3 +146,45 @@ class SetupBoardTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             setup_board(self.client)
         self.assertEqual(self.api.call_count, 2)
+
+
+CONFIGURED = {"progress": "Doing", "review": "Doing", "ready": "QA"}
+
+
+class ConfiguredNamesTests(unittest.TestCase):
+    def setUp(self):
+        self.client = Client("alice/demo")
+        self.api = self.client.graphql = Mock()
+
+    def test_existing_board_with_every_configured_name_is_accepted(self):
+        options = [{"name": n} for n in ("Backlog", "Doing", "QA", "Done", "Extra")]
+        found = board(field={"options": options})
+        self.api.side_effect = [projects(found), {"node": found}]
+        self.assertEqual(setup_board(self.client, CONFIGURED), 7)
+        self.assertTrue(
+            all(c.args[0].startswith("query") for c in self.api.call_args_list)
+        )
+
+    def test_existing_board_missing_a_configured_name_is_refused(self):
+        self.api.side_effect = [projects(board()), {"node": board()}]
+        with self.assertRaisesRegex(RuntimeError, "statuses"):
+            setup_board(self.client, CONFIGURED)
+        self.assertTrue(
+            all(c.args[0].startswith("query") for c in self.api.call_args_list)
+        )
+
+    def test_a_new_board_gets_the_configured_names_once(self):
+        wanted = list(dict.fromkeys(names(CONFIGURED).values()))
+        made = board(field={"options": [{"name": n} for n in wanted]})
+        self.api.side_effect = [
+            projects(),
+            created(),
+            {"updateProjectV2Field": {"__typename": "UpdateProjectV2FieldPayload"}},
+            {"createProjectV2View": {"__typename": "CreateProjectV2ViewPayload"}},
+            {"node": made},
+        ]
+        self.assertEqual(setup_board(self.client, CONFIGURED), 7)
+        options = self.api.call_args_list[2].kwargs["options"]
+        self.assertEqual([o["name"] for o in options], wanted)
+        self.assertEqual([o.get("id") for o in options], [None, None, None, "c"])
+        self.assertEqual(options[1]["color"], "YELLOW")

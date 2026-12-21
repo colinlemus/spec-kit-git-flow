@@ -118,7 +118,7 @@ class ExtensionTests(unittest.TestCase):
         return client
 
     def test_setup_reads_only_one_project_page_for_10000_cards(self):
-        def read(query, *, login, number, after):
+        def read(query, *, login, number, after=None):
             self.assertTrue(query.startswith("query"))
             self.assertEqual((login, number), ("demo", 11))
             start = int(after or 0)
@@ -144,8 +144,9 @@ class ExtensionTests(unittest.TestCase):
         client.graphql.side_effect = read
         client.pages.return_value = [{"name": "speckit"}]
         flow.configure(client, self.root)
-        self.assertEqual(client.graphql.call_count, 1)
-        self.assertIsNone(client.graphql.call_args.kwargs["after"])
+        pages = [c for c in client.graphql.call_args_list if "items(" in c.args[0]]
+        self.assertEqual(len(pages), 1)
+        self.assertIsNone(pages[0].kwargs["after"])
         self.assertTrue(all(c.args[0] == "GET" for c in client.rest.call_args_list))
 
     def test_invalid_existing_project_stops_setup_before_writes(self):
@@ -160,8 +161,13 @@ class ExtensionTests(unittest.TestCase):
                 client.graphql.return_value = {"user": {"projectV2": project}}
                 with self.assertRaisesRegex(RuntimeError, error):
                     flow.configure(client, self.root)
-                client.graphql.assert_called_once()
-                self.assertTrue(client.graphql.call_args.args[0].startswith("query"))
+                self.assertTrue(
+                    all(
+                        c.args[0].startswith("query")
+                        for c in client.graphql.call_args_list
+                    )
+                )
+                self.assertFalse(self.config.exists())
                 client.rest.assert_called_once_with(
                     "GET", "/actions/variables?per_page=100&page=1"
                 )
@@ -365,9 +371,16 @@ class ExtensionTests(unittest.TestCase):
         client = Mock(repo="demo/sample")
         client.rest.return_value = {"variables": []}
         client.pages.return_value = []
+        client.graphql.return_value = {
+            "user": {"projectV2": {"public": False, "closed": False, "field": None}}
+        }
         self.config.write_text('{"remote": "upstream", "main": "trunk"}')
-        with patch("git_flow.setup_board", return_value=7):
+        with (
+            patch("git_flow.setup_board", return_value=7),
+            patch("git_flow.Board") as board,
+        ):
             flow.configure(client, self.root)
+        board.assert_called_once_with(client, 7, lifecycle=True, statuses=DEFAULTS)
         self.assertEqual(
             json.loads(self.config.read_text()),
             {"remote": "upstream", "main": "trunk", "github": {"project": 7}},
@@ -380,9 +393,19 @@ class ExtensionTests(unittest.TestCase):
     def test_configure_migrates_the_actions_variable_once(self):
         client = self.configured_client()
         client.pages.return_value = [{"name": "speckit"}]
+        options = [{"id": s, "name": s} for s in STATUSES]
+        client.graphql.return_value = {
+            "user": {
+                "projectV2": {
+                    "public": False,
+                    "closed": False,
+                    "field": {"options": options},
+                }
+            }
+        }
         with patch("git_flow.Board") as board, patch("builtins.print") as output:
             flow.configure(client, self.root)
-        board.assert_called_once_with(client, 11, lifecycle=True)
+        board.assert_called_once_with(client, 11, lifecycle=True, statuses=DEFAULTS)
         self.assertEqual(
             json.loads(self.config.read_text()), {"github": {"project": 11}}
         )
@@ -394,7 +417,7 @@ class ExtensionTests(unittest.TestCase):
             patch("git_flow.setup_board") as new,
         ):
             flow.configure(client, self.root)
-        board.assert_called_once_with(client, 11, lifecycle=True)
+        board.assert_called_once_with(client, 11, lifecycle=True, statuses=DEFAULTS)
         new.assert_not_called()
         client.rest.assert_not_called()
 
@@ -425,6 +448,198 @@ class ExtensionTests(unittest.TestCase):
             flow.configure(client, self.root)
         self.assertFalse(client.mock_calls)
         self.assertEqual(target.read_text(), "{}")
+
+
+CUSTOM = ("Todo", "Doing", "In Review", "QA", "Done")
+MAPPED = {
+    "backlog": "Todo",
+    "progress": "Doing",
+    "review": "In Review",
+    "ready": "QA",
+    "done": "Done",
+}
+
+
+class ProjectStatusesTests(unittest.TestCase):
+    """Setup adopts an owner's private project and imports its Status options once."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        (self.root / ".specify").mkdir()
+        self.config = self.root / ".specify/git-flow.json"
+        self.enterContext(patch("builtins.print"))
+
+    def client(self, options, project=None, user=True):
+        client = Mock(owner="demo")
+        client.pages.return_value = [{"name": "speckit"}]
+        if project is None:
+            project = {"id": "project", "public": False, "closed": False}
+        if project:
+            project = {
+                "field": {
+                    "id": "status",
+                    "options": [
+                        {"id": f"o{i}", "name": n} for i, n in enumerate(options)
+                    ],
+                },
+                "items": {
+                    "nodes": [],
+                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                },
+                **project,
+            }
+
+        def read(query, *, login, number, **page):
+            self.assertTrue(query.startswith("query"))
+            self.assertEqual(login, "demo")
+            return {"user": {"projectV2": project} if user else None}
+
+        client.graphql.side_effect = read
+        return client
+
+    def board_reads(self, client):
+        return [c for c in client.graphql.call_args_list if "after" in c.kwargs]
+
+    def option_reads(self, client):
+        return [c for c in client.graphql.call_args_list if "after" not in c.kwargs]
+
+    def test_adopting_a_custom_project_records_it_and_its_statuses_once(self):
+        self.config.write_text('{"remote": "upstream"}')
+        client = self.client(CUSTOM)
+        flow.configure(client, self.root, project=5)
+        self.assertEqual(
+            json.loads(self.config.read_text()),
+            {"remote": "upstream", "github": {"project": 5}, "statuses": MAPPED},
+        )
+        self.assertEqual(len(self.option_reads(client)), 1)
+        self.assertEqual(self.option_reads(client)[0].kwargs["number"], 5)
+        self.assertEqual(len(self.board_reads(client)), 1)
+        client.rest.assert_not_called()
+        before = self.config.read_bytes()
+        client = self.client(["Other", "Names", "Here"])
+        client.graphql.side_effect = None
+        client.graphql.return_value = {"user": {"projectV2": None}}
+        with patch("git_flow.Board") as board:
+            flow.configure(client, self.root)
+        board.assert_called_once_with(client, 5, lifecycle=True, statuses=MAPPED)
+        client.graphql.assert_not_called()
+        self.assertEqual(self.config.read_bytes(), before)
+
+    def test_adopting_a_default_project_records_only_the_project(self):
+        client = self.client(list(STATUSES))
+        flow.configure(client, self.root, project=5)
+        self.assertEqual(
+            json.loads(self.config.read_text()), {"github": {"project": 5}}
+        )
+
+    def test_an_existing_statuses_key_is_never_reimported(self):
+        self.config.write_text(json.dumps({"statuses": {"progress": "Doing"}}))
+        client = self.client(
+            ["Backlog", "Doing", "Code Review", "Ready for Testing", "Done", "Extra"]
+        )
+        flow.configure(client, self.root, project=5)
+        self.assertEqual(
+            json.loads(self.config.read_text()),
+            {"statuses": {"progress": "Doing"}, "github": {"project": 5}},
+        )
+        self.assertEqual(self.option_reads(client), [])
+        self.assertEqual(len(self.board_reads(client)), 1)
+
+    def test_public_closed_missing_or_foreign_projects_are_refused(self):
+        for statuses in (None, {"progress": "Doing"}):
+            for project, user in (
+                ({"id": "project", "public": True, "closed": False}, True),
+                ({"id": "project", "public": False, "closed": True}, True),
+                ({"id": "project", "closed": False}, True),
+                (False, True),
+                (None, False),
+            ):
+                with self.subTest(statuses=statuses, project=project, user=user):
+                    text = json.dumps({"statuses": statuses}) if statuses else "{}"
+                    self.config.write_text(text)
+                    client = self.client(CUSTOM, project=project, user=user)
+                    with self.assertRaisesRegex(
+                        RuntimeError, "private, open project #5"
+                    ):
+                        flow.configure(client, self.root, project=5)
+                    self.assertEqual(self.config.read_text(), text)
+                    client.pages.assert_not_called()
+                    client.rest.assert_not_called()
+
+    def test_a_different_configured_project_is_never_switched(self):
+        text = '{"github": {"project": 3}}'
+        self.config.write_text(text)
+        client = self.client(CUSTOM)
+        with self.assertRaisesRegex(ValueError, "project 3"):
+            flow.configure(client, self.root, project=5)
+        self.assertFalse(client.mock_calls)
+        self.assertEqual(self.config.read_text(), text)
+        flow.configure(client, self.root, project=3)
+        self.assertEqual(
+            json.loads(self.config.read_text()),
+            {"github": {"project": 3}, "statuses": MAPPED},
+        )
+
+    def test_a_configured_project_still_imports_once(self):
+        self.config.write_text('{"github": {"project": 11}}')
+        client = self.client(CUSTOM)
+        flow.configure(client, self.root)
+        self.assertEqual(
+            json.loads(self.config.read_text()),
+            {"github": {"project": 11}, "statuses": MAPPED},
+        )
+        client.rest.assert_not_called()
+
+    def test_a_new_board_keeps_the_defaults(self):
+        client = self.client(list(STATUSES))
+        client.rest.return_value = {"variables": []}
+        with patch("git_flow.setup_board", return_value=7) as new:
+            flow.configure(client, self.root)
+        new.assert_called_once_with(client, DEFAULTS)
+        self.assertEqual(
+            json.loads(self.config.read_text()), {"github": {"project": 7}}
+        )
+
+    def test_mapped_names_missing_from_the_board_stop_before_writes(self):
+        for text, project in (
+            ('{"statuses": {"review": "QA Review"}}', 5),
+            ('{"github": {"project": 5}, "statuses": {"review": "QA Review"}}', None),
+            ("{}", 5),
+        ):
+            with self.subTest(text=text):
+                self.config.write_text(text)
+                options = ["x" * 60, "Doing", "Done"] if text == "{}" else CUSTOM
+                client = self.client(options)
+                with self.assertRaisesRegex(RuntimeError, "Missing project Status"):
+                    flow.configure(client, self.root, project=project)
+                self.assertEqual(self.config.read_text(), text)
+                client.pages.assert_not_called()
+
+    @patch("git_flow.setup")
+    @patch("git_flow.configure")
+    @patch.object(Git, "url", autospec=True)
+    def test_project_needs_github_and_a_positive_number(self, url, configure, setup):
+        url.return_value = "git@github.com:demo/sample.git"
+        with patch("git_flow.Path.cwd", return_value=self.root):
+            for args in (
+                ["setup", "--project", "5"],
+                ["setup", "--github", "--project", "0"],
+                ["setup", "--github", "--project", "x"],
+            ):
+                with (
+                    self.subTest(args=args),
+                    patch("sys.argv", ["git_flow.py", *args]),
+                    patch("sys.stderr"),
+                    self.assertRaises(SystemExit),
+                ):
+                    flow.main()
+            setup.assert_not_called()
+            configure.assert_not_called()
+            with patch(
+                "sys.argv", ["git_flow.py", "setup", "--github", "--project", "5"]
+            ):
+                flow.main()
+        self.assertEqual(configure.call_args.kwargs, {"project": 5})
 
 
 def git(cwd, *args):

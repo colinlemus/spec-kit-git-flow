@@ -13,7 +13,7 @@ from pathlib import Path
 from spec_kit_git_flow.catalog import branch, catalog, validate
 from spec_kit_git_flow.config import PATH, Config, load, parse
 from spec_kit_git_flow.git import Git
-from spec_kit_git_flow.github.board import Board
+from spec_kit_git_flow.github.board import Board, status_options
 from spec_kit_git_flow.github.client import Client
 from spec_kit_git_flow.github.issues import issues
 from spec_kit_git_flow.github.issues import sync as flow_sync
@@ -134,6 +134,19 @@ def write_github(root, number):
     print("Updated", PATH)
 
 
+def _imported(data, columns):
+    """Return the mapping and config text for columns, or None to keep the defaults."""
+    mapping = map_statuses(columns or [])
+    try:
+        text = json.dumps({**data, "statuses": mapping}, indent=2) + "\n"
+        parse(text)
+    except (TypeError, ValueError):
+        return None
+    if mapping is None or mapping == DEFAULTS:
+        return None
+    return mapping, text
+
+
 def import_statuses(root, columns, source):
     """Record a host's column names as statuses once; return True when written."""
     path = _linked(root, PATH)
@@ -143,15 +156,11 @@ def import_statuses(root, columns, source):
     if "statuses" in data:
         print(f"Statuses are already set in {PATH}; not importing {source}.")
         return False
-    mapping = map_statuses(columns or [])
-    try:
-        text = json.dumps({**data, "statuses": mapping}, indent=2) + "\n"
-        parse(text)
-    except (TypeError, ValueError):
-        mapping = None
-    if mapping is None or mapping == DEFAULTS:
+    imported = _imported(data, columns)
+    if imported is None:
         print(f"Keeping the default statuses; {source} has no other workflow.")
         return False
+    mapping, text = imported
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     print(f"Imported statuses from {source} into {PATH}:")
@@ -267,12 +276,27 @@ def _variable(client):
         page += 1
 
 
-def configure(client, root):
-    _linked(root, PATH)
-    number = load(root).github
+def _project_option(text):
+    """Parse --project as a positive project number."""
+    if not (text.isascii() and text.isdecimal()) or int(text) < 1:
+        raise argparse.ArgumentTypeError("expected a positive project number")
+    return int(text)
+
+
+def configure(client, root, project=None):
+    path = _linked(root, PATH)
+    config = load(root)
+    number = config.github
     configured = number is not None
     migrated = False
-    if number is None:
+    if project is not None:
+        if configured and number != project:
+            raise ValueError(
+                f"{PATH} names project {number}; refusing to switch to project "
+                f"{project}. Edit {PATH} by hand to change boards"
+            )
+        number = project
+    elif number is None:
         value = _variable(client)
         if value is not None:
             if not value.isdecimal() or int(value) < 1:
@@ -280,12 +304,21 @@ def configure(client, root):
                     "Review the existing project number; refusing to overwrite it"
                 )
             number, migrated = int(value), True
-    if number is not None:
-        Board(client, number, lifecycle=True)
-    else:
-        number = setup_board(client)
+    if number is None:
+        number = setup_board(client, config.statuses)
+    statuses, columns = config.statuses, None
+    if "statuses" not in json.loads(
+        path.read_text(encoding="utf-8") if path.exists() else "{}"
+    ):
+        columns = status_options(client, number)
+        imported = _imported({}, columns)
+        if imported is not None:
+            statuses = imported[0]
+    Board(client, number, lifecycle=True, statuses=statuses)
     if not configured:
         write_github(root, number)
+    if columns is not None:
+        import_statuses(root, columns, f"GitHub project #{number}")
     if not any(
         row["name"].lower() == "speckit" for row in client.pages("/labels?per_page=100")
     ):
@@ -422,12 +455,16 @@ def review(root, key):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("setup").add_argument("--github", action="store_true")
+    setup_command = commands.add_parser("setup")
+    setup_command.add_argument("--github", action="store_true")
+    setup_command.add_argument("--project", type=_project_option, metavar="N")
     commands.add_parser("publish")
     commands.add_parser("sync")
     commands.add_parser("status").add_argument("--json", action="store_true")
     commands.add_parser("review").add_argument("key")
     args = parser.parse_args()
+    if getattr(args, "project", None) is not None and not args.github:
+        parser.error("--project needs --github")
     root = Path.cwd()
     try:
         if not (root / ".specify").is_dir() or (root / ".specify").is_symlink():
@@ -447,7 +484,7 @@ def main():
         setup(root)
         if args.github:
             url = Git(root, load(root).remote).url()
-            configure(Client(repository(url)), root)
+            configure(Client(repository(url)), root, project=args.project)
     except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
         parser.error(str(e))
 
