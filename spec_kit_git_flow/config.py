@@ -2,6 +2,7 @@
 
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -10,7 +11,7 @@ from .stages import DEFAULTS, STAGES, names
 PATH = ".specify/git-flow.json"
 _REMOTE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+_HIDDEN = {"Cc", "Cf", "Cs", "Zl", "Zp"}
 _LENGTH = 50
 _KEYS = {"remote", "main", "github", "statuses"}
 
@@ -21,6 +22,30 @@ class Config:
     main: str = "main"
     github: int | None = None
     statuses: dict = field(default_factory=lambda: dict(DEFAULTS))
+
+
+class _DuplicateKey(ValueError):
+    """A JSON object repeats a key."""
+
+
+def _describe(text):
+    """Return text with unprintable characters spelled as code points."""
+    return "".join(c if c.isprintable() else f"U+{ord(c):04X}" for c in text)
+
+
+def _unique(pairs):
+    """Build a JSON object, refusing repeated keys."""
+    data = {}
+    for key, value in pairs:
+        if key in data:
+            raise _DuplicateKey(f'Refusing duplicate key "{_describe(key)}" in {PATH}')
+        data[key] = value
+    return data
+
+
+def _hidden(text):
+    """Return the first control, format or separator character in text."""
+    return next((c for c in text if unicodedata.category(c) in _HIDDEN), None)
 
 
 def _ref_name(value, pattern):
@@ -50,11 +75,16 @@ def _statuses(value):
     if not isinstance(value, dict) or set(value) - set(STAGES):
         raise ValueError(f'Expected "statuses" with only {", ".join(STAGES)} in {PATH}')
     for stage, name in value.items():
+        hidden = _hidden(name) if isinstance(name, str) else None
+        if hidden is not None:
+            raise ValueError(
+                f"Expected visible characters only for statuses.{stage} in {PATH}, "
+                f"found U+{ord(hidden):04X}"
+            )
         if (
             not isinstance(name, str)
             or not 0 < len(name) <= _LENGTH
             or name != name.strip()
-            or _CONTROL.search(name)
         ):
             raise ValueError(
                 f"Expected a single-line name of at most {_LENGTH} characters "
@@ -65,7 +95,9 @@ def _statuses(value):
 
 def parse(text):
     try:
-        data = json.loads(text)
+        data = json.loads(text, object_pairs_hook=_unique)
+    except _DuplicateKey:
+        raise
     except ValueError:
         data = None
     if not isinstance(data, dict) or set(data) - _KEYS:
