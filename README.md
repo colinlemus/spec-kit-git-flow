@@ -13,10 +13,10 @@ specify extension add git-flow --from https://github.com/colinlemus/spec-kit-git
 specify extension list
 ```
 
-Review it and confirm the CLI trust prompt. This is a third-party extension, not Spec Kit's built-in `git` or `github` extension. To install from another host or mirror, clone tag `v1.1.0` and install the checkout:
+Review it and confirm the CLI trust prompt. This is a third-party extension, not Spec Kit's built-in `git` or `github` extension. To install from another host or mirror, clone tag `v1.2.0` and install the checkout:
 
 ```sh
-git clone --branch v1.1.0 --depth 1 <mirror-url> spec-kit-git-flow
+git clone --branch v1.2.0 --depth 1 <mirror-url> spec-kit-git-flow
 specify extension add --dev ./spec-kit-git-flow
 ```
 
