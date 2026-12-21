@@ -73,7 +73,11 @@ class Repository(unittest.TestCase):
         run = self.enterContext(
             patch("spec_kit_git_flow.git.subprocess.run", wraps=subprocess.run)
         )
-        return lambda: [c.args[0] for c in run.call_args_list if c.args[0][1] == "push"]
+        return lambda: [
+            c.args[0]
+            for c in run.call_args_list
+            if c.args[0][1] == "push" and "refs/notes/" not in c.args[0][-1]
+        ]
 
     def printed(self):
         return "\n".join(str(c.args) for c in self.output.call_args_list)
@@ -161,7 +165,10 @@ class SyncTests(Repository):
     def test_rejected_push_is_reported_and_not_retried(self):
         log = self.base / "attempts"
         hook = self.origin / "hooks/pre-receive"
-        hook.write_text(f'#!/bin/sh\necho attempt >> "{log}"\nexit 1\n')
+        hook.write_text(
+            "#!/bin/sh\ngrep -q refs/heads/ || exit 0\n"
+            f'echo attempt >> "{log}"\nexit 1\n'
+        )
         hook.chmod(0o755)
         pushes = self.pushes()
         with self.assertRaisesRegex(

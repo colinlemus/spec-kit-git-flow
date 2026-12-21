@@ -16,10 +16,14 @@ Publish the reviewed spec.md and tasks.md together by PR or merge to main. Keep
 task IDs stable within a spec. Name explicit blockers as "depends on T001" or
 "depends on 002:T001". Sync on reviewed main owns task branch creation; do not
 run a second task importer. Use one task branch per open task (task/001-T001).
-Push work for In Progress. Run `git_flow.py review KEY`, or open a non-draft PR
-with Refs #number when the GitHub host is configured, for Code Review. Merge
-with a merge commit for Ready for Testing. Check the task's box on main after
-verification for Done. To reopen, push new commits to the task branch. Run sync
+Push work for In Progress. Do not check task boxes on task branches; uncheck
+any [X] that /speckit-implement adds before merging. For Code Review, run
+`/speckit.git-flow.review KEY` or
+`python3 -B .specify/extensions/git-flow/git_flow.py review KEY`, or open a
+non-draft PR with Refs #number when the GitHub host is configured. Merge with a
+merge commit for Ready for Testing; new commits on the task branch reopen a
+merged task. Check the task's box on main after verification for Done. Done is
+final: to reopen a Done task, uncheck its box on main through review. Run sync
 after a spec merges and after task work; run status any time.
 
 This repository keeps the GitHub host, so task PRs use `Refs #number`.
