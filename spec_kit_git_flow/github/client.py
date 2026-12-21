@@ -14,10 +14,28 @@ else map(select(has("pull_request") | not)
 end | @json
 """
 _NAME = r"(?!\.{1,2}$)[A-Za-z0-9_.-]{1,100}"
+_SERVER_WAITS = (1, 2)
+_RATE_WAITS = (60, 120)
 
 
 class NotFound(RuntimeError):
     """GitHub answered 404 for the requested resource."""
+
+
+def _failure(method, result):
+    """Return a redacted failure and its retry kind, or raise when it is final."""
+    status = re.search(r"\bHTTP ([0-9]{3})\b", result.stderr)
+    code = status[1] if status else None
+    reason = f"HTTP {code}" if code else f"gh exit {result.returncode}"
+    failure = f"GitHub API {method} failed ({reason})"
+    if code == "404":
+        raise NotFound(f"{failure}: not found or not visible to the signed-in account")
+    limited = re.search(r"rate limit", result.stderr, re.IGNORECASE)
+    if code == "429" or (code in (None, "403") and limited):
+        return f"{failure}: rate limited", "rate"
+    if code in {"500", "502", "503", "504"}:
+        return failure, "server"
+    raise RuntimeError(f"{failure}; check authentication and permissions")
 
 
 class Client:
@@ -136,7 +154,8 @@ class Client:
                 time.sleep(delay)
             self._next_write = time.monotonic() + 1
         payload = json.dumps(data) if data is not None else None
-        for delay in (1, 2, None):
+        waits = {"server": iter(_SERVER_WAITS), "rate": iter(_RATE_WAITS)}
+        while True:
             try:
                 result = subprocess.run(
                     args,
@@ -148,7 +167,7 @@ class Client:
                     timeout=180,
                 )
             except subprocess.TimeoutExpired:
-                failure = "GitHub API timed out"
+                failure, kind = "GitHub API timed out", "server"
             except OSError:
                 raise RuntimeError(
                     "Cannot execute gh; check GitHub CLI installation"
@@ -156,19 +175,18 @@ class Client:
             else:
                 if not result.returncode:
                     break
-                status = re.search(r"\bHTTP [0-9]{3}\b", result.stderr)
-                reason = status[0] if status else f"gh exit {result.returncode}"
-                failure = f"GitHub API {method} failed ({reason})"
-                if reason == "HTTP 404":
-                    raise NotFound(f"{failure}; check authentication and permissions")
-                if reason not in {"HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504"}:
-                    raise RuntimeError(
-                        f"{failure}; check authentication and permissions"
-                    )
+                failure, kind = _failure(method, result)
+            if kind == "rate" and write:
+                raise RuntimeError(f"{failure}; try again later")
             if write:
                 raise RuntimeError(f"{failure}; verify remote state before retrying")
+            delay = next(waits[kind], None)
+            if delay is None and kind == "rate":
+                raise RuntimeError(f"{failure}; try again later")
             if delay is None:
                 raise RuntimeError(f"{failure} after 3 attempts")
+            if kind == "rate":
+                print(f"GitHub rate limited a read; retrying in {delay}s", flush=True)
             time.sleep(delay)
         if not result.stdout and method == "DELETE":
             return None

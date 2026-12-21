@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urljoin
 
 from spec_kit_git_flow.catalog import END, catalog
 from spec_kit_git_flow.github import issues
-from spec_kit_git_flow.github.client import Client
+from spec_kit_git_flow.github.client import Client, NotFound
 from spec_kit_git_flow.github.issues import sync
 from spec_kit_git_flow.tasks import parse
 
@@ -23,8 +23,8 @@ class Fake:
         self.comments = []
         self.pulls = []
         self.events = {}
-        self.ahead = {}
         self.pull_reads = []
+        self.pull_bases = []
         self.event_reads = []
         self.compares = []
         self.writes = []
@@ -57,8 +57,10 @@ class Fake:
         if "comments" in path:
             return self.comments
         if path.startswith("/pulls?"):
-            ref = parse_qs(path.partition("?")[2])["head"][0].partition(":")[2]
+            query = parse_qs(path.partition("?")[2])
+            ref = query["head"][0].partition(":")[2]
             self.pull_reads.append(ref)
+            self.pull_bases.append(query["base"][0])
             return [p for p in self.pulls if p.get("head", {}).get("ref", ref) == ref]
         if path.endswith("/events?per_page=100"):
             number = int(path.split("/")[2])
@@ -68,14 +70,13 @@ class Fake:
 
     def rest(self, method, path, data=None):
         if method == "GET":
-            if path.startswith("/compare/main..."):
-                ref = path.removeprefix("/compare/main...").partition("?")[0]
-                self.compares.append(ref)
-                return {"ahead_by": self.ahead.get(ref, 0)}
+            if path.startswith("/compare/"):
+                self.compares.append(path)
+                raise NotFound("GitHub API GET failed (HTTP 404)")
             raise AssertionError(path)
         self.writes.append((method, path))
         if path == "/issues":
-            return self.add_issue("github-actions[bot]", **data)
+            return self.add_issue(self.owner, **data)
         if "blocked_by" in path:
             self.blocks.append(data["issue_id"])
         elif "comments" in path:
@@ -179,7 +180,7 @@ class Flow(unittest.TestCase):
         self.assertFalse(board_writes(self.board))
 
     def test_checked_catalog_still_rejects_duplicate_issues(self):
-        for login in ("demo", "github-actions[bot]"):
+        for login in ("demo", "DEMO"):
             self.git.add_issue(login, body="<!-- tools-spec-task:001:T003 -->")
         with self.assertRaisesRegex(ValueError, "Duplicate issues"):
             sync(self.git, self.board, parse("001-search", "- [x] T003 Done"))
@@ -260,6 +261,39 @@ class Flow(unittest.TestCase):
         self.assertIn("Refs #5", self.git.comments[0]["body"])
         self.board.set_status.assert_called_once_with("I5", "Code Review")
 
+    def test_only_owner_issues_are_tasks(self):
+        marker = "<!-- tools-spec-task:001:T001 -->"
+        bot = self.git.add_issue(
+            "github-actions[bot]", title="[001 T001] Find", body=marker
+        )
+        bot["state"] = "closed"
+        sync(self.git, None, self.tasks)
+        self.assertEqual(len(self.git.data), 4)
+        self.assertEqual(bot["body"], marker)
+        self.assertEqual(self.git.data[1]["user"], {"login": "demo"})
+        self.assertNotIn(("PATCH", "/issues/1"), self.git.writes)
+
+    def test_label_differing_only_in_case_is_not_patched_again(self):
+        sync(self.git, None, self.tasks)
+        for issue in self.git.data:
+            issue["labels"] = [{"name": "SpecKit"}]
+        self.git.writes.clear()
+        sync(self.git, None, self.tasks)
+        self.assertFalse(self.git.writes)
+
+    def test_configured_main_is_used_for_links(self):
+        tasks = parse("001-search", "- [ ] T001 See [doc](doc.md)")
+        sync(self.git, None, tasks, main="trunk")
+        body = self.git.data[0]["body"]
+        folder = "https://github.com/demo/tools/blob/trunk/specs/001-search/"
+        self.assertIn(f"[001-search]({folder}spec.md)", body)
+        self.assertIn(f"({folder}doc.md)", body)
+        self.assertNotIn("/blob/main/", body)
+        self.assertEqual(self.git.pull_bases, ["trunk"])
+        self.assertIn(
+            "/blob/release/1/specs/", issues.render("demo/tools", tasks[0], "release/1")
+        )
+
     def test_former_repository_name_keeps_task_and_rewrites_only_its_marker(self):
         self.git.renames["old-tools"] = True
         sync(self.git, None, self.tasks)
@@ -337,7 +371,7 @@ class Flow(unittest.TestCase):
         marker = "<!-- tools-spec-task:999:T001 -->"
         self.git.add_issue("demo", body=marker, labels=[])
         first = json.dumps(self.git.data)
-        old = self.git.add_issue("github-actions[bot]", body=marker, labels=[])
+        old = self.git.add_issue("demo", body=marker, labels=[])
         old["state"] = "closed"
         damaged = dict(old, title="[999 T001] Legacy", body="lost marker")
         run.return_value.returncode = 0
@@ -358,7 +392,7 @@ class Flow(unittest.TestCase):
         marker = "<!-- tools-spec-task:001:T002 -->"
         issue = self.git.add_issue("demo", title="Imported", body=marker)
         issue["state"] = "closed"
-        self.git.add_issue("github-actions[bot]", title="Generated", body=marker)
+        self.git.add_issue("demo", title="Generated", body=marker)
         with self.assertRaises(ValueError):
             sync(self.git, self.board, self.tasks)
         self.assertFalse(self.git.writes)
@@ -387,13 +421,13 @@ class Flow(unittest.TestCase):
                 catalog(root)
 
 
-def pull(number=20, state="open", draft=False, merged_at=None, **head):
+def pull(number=20, state="open", draft=False, merged_at=None, base="main", **head):
     return {
         "number": number,
         "state": state,
         "draft": draft,
         "merged_at": merged_at,
-        "base": {"ref": "main"},
+        "base": {"ref": base},
         "head": {
             "ref": head.get("ref", "task/001-T001"),
             "repo": {"full_name": head.get("repo", "demo/tools")},
@@ -402,74 +436,99 @@ def pull(number=20, state="open", draft=False, merged_at=None, **head):
 
 
 class Reconcile(unittest.TestCase):
-    """Status comes from GitHub's current state each time sync runs."""
+    """Cards follow Git's stage; an open ready PR adds Code Review."""
 
     def setUp(self):
         self.git, self.board = Fake(), fake_board()
         self.tasks = parse("001-search", "- [ ] T001 Find")
         self.enterContext(patch("builtins.print"))
+        self.stages = {}
         sync(self.git, self.board, self.tasks)
         self.ref = "task/001-T001"
 
-    def status(self):
-        sync(self.git, self.board, self.tasks)
+    def status(self, stage=None, **options):
+        if stage is not None:
+            self.stages["001:T001"] = stage
+        sync(self.git, self.board, self.tasks, stages=self.stages, **options)
         return self.board.cards["I1"]
 
-    def test_every_evidence_row_moves_the_card_forward(self):
+    def test_git_stages_and_ready_pulls_move_the_card_forward(self):
         self.assertEqual(self.board.cards, {"I1": "Backlog"})
-        self.git.ahead[self.ref] = 2
-        self.assertEqual(self.status(), "In Progress")
+        self.assertEqual(self.status("progress"), "In Progress")
         self.git.pulls = [pull(draft=True)]
         self.assertEqual(self.status(), "In Progress")
         self.git.pulls = [pull()]
         self.assertEqual(self.status(), "Code Review")
+        self.git.pulls = []
+        self.assertEqual(self.status("review"), "Code Review")
         self.git.pulls = [pull(state="closed", merged_at="2026-12-20T10:00:00Z")]
-        self.assertEqual(self.status(), "Ready for Testing")
+        self.assertEqual(self.status("ready"), "Ready for Testing")
         self.git.data[0]["state"] = "closed"
         self.assertEqual(self.status(), "Done")
         self.assertEqual(
             self.git.comments, [{"body": "Refs #1 · Spec Kit task 001:T001"}]
         )
+        self.assertFalse(self.git.compares or self.git.event_reads)
 
-    def test_reopen_after_merge_or_close_moves_back_until_new_work_lands(self):
-        merged = pull(state="closed", merged_at="2026-12-20T10:00:00Z")
-        self.git.pulls = [merged]
-        self.assertEqual(self.status(), "Ready for Testing")
-        self.git.events[1] = [
-            {"event": "closed", "created_at": "2026-12-20T11:00:00Z"},
-            {"event": "reopened", "created_at": "2026-12-20T12:00:00Z"},
-        ]
-        self.assertEqual(self.status(), "In Progress")
-        self.git.pulls = [merged, pull(21)]
-        self.assertEqual(self.status(), "Code Review")
-        self.git.pulls = [merged, pull(21, "closed", merged_at="2026-12-20T13:00:00Z")]
-        self.assertEqual(self.status(), "Ready for Testing")
-        self.git.pulls = []
+    def test_a_merged_pull_is_not_ready_until_git_says_so(self):
+        self.git.pulls = [pull(state="closed", merged_at="2026-12-20T10:00:00Z")]
+        self.assertEqual(self.status("progress"), "In Progress")
+
+    def test_deleted_merged_branches_never_stop_later_tasks(self):
+        tasks = parse(
+            "001-search", "- [ ] T001 Merged\n- [ ] T002 Working\n- [ ] T003 New"
+        )
+        stages = {"001:T001": "ready", "001:T002": "progress", "001:T003": "backlog"}
+        sync(self.git, self.board, tasks, stages=stages)
+        self.assertEqual(
+            self.board.cards,
+            {"I1": "Ready for Testing", "I2": "In Progress", "I3": "Backlog"},
+        )
+        self.assertFalse(self.git.compares)
+
+    def test_new_commits_after_merge_move_the_card_back(self):
+        self.assertEqual(self.status("ready"), "Ready for Testing")
+        self.assertEqual(self.status("progress"), "In Progress")
+        self.assertEqual(self.status("ready"), "Ready for Testing")
+        self.git.pulls = [pull(21)]
+        self.assertEqual(self.status("progress"), "Code Review")
         self.board.cards["I1"] = "Done"
-        self.assertEqual(self.status(), "In Progress")
+        self.assertEqual(self.status("ready"), "Ready for Testing")
 
-    def test_manual_progress_is_kept(self):
-        self.board.cards["I1"] = "Ready for Testing"
-        self.git.pulls = [pull()]
-        self.assertEqual(self.status(), "Ready for Testing")
+    def test_manual_progress_below_git_is_kept(self):
         self.board.cards["I1"] = "Code Review"
-        self.git.pulls = [pull(draft=True)]
-        self.assertEqual(self.status(), "Code Review")
+        self.assertEqual(self.status("progress"), "Code Review")
+        self.board.cards["I1"] = "Ready for Testing"
+        self.assertEqual(self.status("backlog"), "Ready for Testing")
         self.git.pulls = [pull(state="closed")]
-        self.assertEqual(self.status(), "Code Review")
+        self.board.cards["I1"] = "Code Review"
+        self.assertEqual(self.status("backlog"), "Code Review")
         self.assertFalse(self.board.set_status.call_args_list)
 
-    def test_forks_and_other_branches_are_ignored(self):
+    def test_forks_other_branches_and_other_bases_are_ignored(self):
         self.git.pulls = [
             pull(repo="fork/tools"),
             pull(22, ref="task/001-T0010"),
-            dict(pull(23), base={"ref": "release"}),
+            pull(23, base="release"),
         ]
         self.git.pulls[1]["head"]["ref"] = self.ref
         self.git.pulls[1]["head"]["repo"]["full_name"] = "fork/tools"
         self.assertEqual(self.status(), "Backlog")
         self.assertFalse(self.git.comments)
-        self.assertEqual(self.git.compares[-1], self.ref)
+
+    def test_pulls_are_read_against_the_configured_main(self):
+        self.git.pulls = [pull(), pull(21, base="trunk")]
+        self.git.pull_bases.clear()
+        self.assertEqual(self.status(main="trunk"), "Code Review")
+        self.assertEqual(self.git.pull_bases, ["trunk"])
+        self.assertEqual(
+            self.git.comments, [{"body": "Refs #1 · Spec Kit task 001:T001"}]
+        )
+        self.git.comments.clear()
+        self.git.pulls = [pull(base="trunk")]
+        self.board.cards["I1"] = "Backlog"
+        self.assertEqual(self.status(), "Backlog")
+        self.assertFalse(self.git.comments)
 
     def test_closed_cards_become_done_only_when_already_loaded(self):
         self.board.cards["I1"] = "Ready for Testing"
@@ -479,43 +538,36 @@ class Reconcile(unittest.TestCase):
         del self.board.cards["I1"]
         sync(self.git, self.board, self.tasks)
         self.assertNotIn("I1", self.board.cards)
-        self.assertFalse(self.git.pull_reads or self.git.compares[1:])
+        self.assertFalse(self.git.pull_reads)
 
     def test_reads_are_bounded_per_open_task(self):
         tasks = parse(
             "001-search", "\n".join(f"- [ ] T{i:03} Work" for i in range(1, 6))
         )
         sync(self.git, self.board, tasks)
-        for reads in (self.git.pull_reads, self.git.compares, self.git.event_reads):
-            reads.clear()
+        self.git.pull_reads.clear()
         self.git.pulls = [
             pull(30, ref="task/001-T002"),
             pull(31, "closed", ref="task/001-T003", merged_at="2026-12-20T10:00:00Z"),
         ]
-        sync(self.git, self.board, tasks)
+        stages = {"001:T003": "ready", "001:T004": "progress"}
+        sync(self.git, self.board, tasks, stages=stages)
         self.assertEqual(len(self.git.pull_reads), 5)
-        self.assertEqual(
-            self.git.compares, ["task/001-T001", "task/001-T004", "task/001-T005"]
-        )
-        self.assertEqual(self.git.event_reads, [3])
+        self.assertFalse(self.git.compares or self.git.event_reads)
         for issue in self.git.data:
             issue["state"] = "closed"
-        for reads in (self.git.pull_reads, self.git.compares, self.git.event_reads):
-            reads.clear()
-        sync(self.git, self.board, tasks)
-        self.assertFalse(
-            self.git.pull_reads or self.git.compares or self.git.event_reads
-        )
+        self.git.pull_reads.clear()
+        sync(self.git, self.board, tasks, stages=stages)
+        self.assertFalse(self.git.pull_reads)
 
     def test_repository_only_sync_adds_references_without_status_reads(self):
         self.git.pulls = [pull(), pull(21, "closed", merged_at="2026-12-20T10:00:00Z")]
         for _ in range(2):
-            sync(self.git, None, self.tasks)
+            sync(self.git, None, self.tasks, stages={"001:T001": "ready"})
         self.assertEqual(
             self.git.comments, [{"body": "Refs #1 · Spec Kit task 001:T001"}]
         )
-        self.assertEqual(self.git.compares, [self.ref])
-        self.assertFalse(self.git.event_reads)
+        self.assertFalse(self.git.compares or self.git.event_reads)
 
 
 class NamedReconcile(unittest.TestCase):
@@ -532,10 +584,14 @@ class NamedReconcile(unittest.TestCase):
             "ready": "QA",
             "done": "Closed",
         }
-        self.ref = "task/001-T001"
+        self.stages = {}
 
-    def status(self):
-        sync(self.git, self.board, self.tasks, statuses=self.statuses)
+    def status(self, stage=None):
+        if stage is not None:
+            self.stages["001:T001"] = stage
+        sync(
+            self.git, self.board, self.tasks, statuses=self.statuses, stages=self.stages
+        )
         return self.board.cards["I1"]
 
     def moves(self):
@@ -544,13 +600,11 @@ class NamedReconcile(unittest.TestCase):
     def test_cards_move_forward_through_configured_names(self):
         self.assertEqual(self.status(), "Todo")
         self.assertEqual(self.board.ensure_item.call_args, call("I1", "Todo"))
-        self.git.ahead[self.ref] = 1
-        self.assertEqual(self.status(), "Doing")
+        self.assertEqual(self.status("progress"), "Doing")
         self.git.pulls = [pull()]
         self.assertEqual(self.status(), "Doing")
         self.assertEqual(len(self.moves()), 1)
-        self.git.pulls = [pull(state="closed", merged_at="2026-12-20T10:00:00Z")]
-        self.assertEqual(self.status(), "QA")
+        self.assertEqual(self.status("ready"), "QA")
         self.git.data[0]["state"] = "closed"
         self.assertEqual(self.status(), "Closed")
         self.assertEqual([c.args[1] for c in self.moves()], ["Doing", "QA", "Closed"])
@@ -558,19 +612,17 @@ class NamedReconcile(unittest.TestCase):
     def test_a_shared_name_counts_as_its_highest_stage(self):
         self.status()
         self.board.cards["I1"] = "Doing"
-        for ahead in (0, 1):
-            self.git.ahead[self.ref] = ahead
-            self.assertEqual(self.status(), "Doing")
+        for stage in ("backlog", "progress"):
+            self.assertEqual(self.status(stage), "Doing")
         self.board.cards["I1"] = "QA"
         self.git.pulls = [pull()]
-        self.assertEqual(self.status(), "QA")
+        self.assertEqual(self.status("backlog"), "QA")
         self.assertFalse(self.moves())
 
     def test_reopen_moves_back_from_the_configured_done_name(self):
         self.status()
         self.board.cards["I1"] = "Closed"
-        self.git.ahead[self.ref] = 1
-        self.assertEqual(self.status(), "Doing")
+        self.assertEqual(self.status("progress"), "Doing")
         self.git.data[0]["state"] = "closed"
         self.assertEqual(self.status(), "Closed")
         self.assertEqual(self.status(), "Closed")

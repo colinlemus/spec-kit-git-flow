@@ -4,13 +4,14 @@ import subprocess
 import unittest
 from unittest.mock import call, patch
 
-from spec_kit_git_flow.github.client import Client
+from spec_kit_git_flow.github.client import Client, NotFound
 
 
-def http_failure(status, stdout="secret-token"):
-    return subprocess.CompletedProcess(
-        [], 1, stdout, f"gh: secret-token (HTTP {status})"
-    )
+def http_failure(status, stdout="secret-token", message="secret-token"):
+    return subprocess.CompletedProcess([], 1, stdout, f"gh: {message} (HTTP {status})")
+
+
+SECONDARY = "You have exceeded a secondary rate limit https://x/secret-token"
 
 
 class ClientTests(unittest.TestCase):
@@ -324,3 +325,71 @@ class ClientTests(unittest.TestCase):
                 Client("a/b", "secret-token").rest("POST", "/issues", {})
             self.assertNotIn("secret-token", str(error.exception))
         self.assertEqual(self.run.call_count, 3)
+
+    @patch("builtins.print")
+    @patch("spec_kit_git_flow.github.client.time.sleep")
+    def test_rate_limited_reads_back_off_then_succeed(self, sleep, output):
+        self.run.side_effect = [
+            http_failure(403, message=SECONDARY),
+            http_failure(429),
+            self.run.return_value,
+        ]
+        self.assertEqual(self.client.rest("GET", "/issues/1"), {"number": 1})
+        self.assertEqual(self.run.call_count, 3)
+        self.assertEqual(sleep.call_args_list, [call(60), call(120)])
+        printed = str(output.call_args_list)
+        self.assertIn("rate limited", printed)
+        self.assertNotIn("secret-token", printed)
+
+    @patch("builtins.print")
+    @patch("spec_kit_git_flow.github.client.time.sleep")
+    def test_rate_limited_reads_give_up_and_say_so(self, sleep, output):
+        for failure in (
+            http_failure(429),
+            http_failure(403, message=SECONDARY),
+            subprocess.CompletedProcess([], 1, "", "GraphQL: API rate limit exceeded"),
+        ):
+            with self.subTest(stderr=failure.stderr):
+                self.run.reset_mock()
+                sleep.reset_mock()
+                self.run.side_effect = [failure] * 3
+                with self.assertRaisesRegex(
+                    RuntimeError, "rate limited; try again later"
+                ) as error:
+                    self.client.graphql("query { viewer { id } }")
+                self.assertNotIn("secret-token", str(error.exception))
+                self.assertNotIn("authentication", str(error.exception))
+                self.assertEqual(self.run.call_count, 3)
+                self.assertEqual(sleep.call_args_list, [call(60), call(120)])
+
+    @patch("spec_kit_git_flow.github.client.time.sleep")
+    def test_rate_limited_writes_are_not_retried(self, sleep):
+        for failure in (http_failure(429), http_failure(403, message=SECONDARY)):
+            self.run.reset_mock()
+            self.run.return_value = failure
+            with self.assertRaisesRegex(
+                RuntimeError, "rate limited; try again later"
+            ) as error:
+                Client("a/b", "secret-token").rest("POST", "/issues", {})
+            self.assertNotIn("secret-token", str(error.exception))
+            self.run.assert_called_once()
+        sleep.assert_not_called()
+
+    @patch("spec_kit_git_flow.github.client.time.sleep")
+    def test_not_found_says_so_without_retrying(self, sleep):
+        self.run.return_value = http_failure(404)
+        with self.assertRaisesRegex(NotFound, "HTTP 404.*not found") as error:
+            self.client.rest("GET", "/issues/999")
+        self.assertNotIn("authentication", str(error.exception))
+        self.assertNotIn("secret-token", str(error.exception))
+        self.assertNotIn("999", str(error.exception))
+        self.run.assert_called_once()
+        sleep.assert_not_called()
+
+    @patch("spec_kit_git_flow.github.client.time.sleep")
+    def test_forbidden_without_rate_limit_is_a_permission_error(self, sleep):
+        self.run.return_value = http_failure(403, message="Resource not accessible")
+        with self.assertRaisesRegex(RuntimeError, "authentication and permissions"):
+            self.client.rest("GET", "/issues/1")
+        self.run.assert_called_once()
+        sleep.assert_not_called()
