@@ -12,7 +12,7 @@ _PROJECT = """query($login: String!, $number: Int!, $after: String) {
       items(first: 100, after: $after) {
         pageInfo { hasNextPage endCursor }
         nodes {
-          id
+          id isArchived
           content { ... on Issue { id } }
           fieldValueByName(name: "Status") {
             ... on ProjectV2ItemFieldSingleSelectValue { optionId }
@@ -38,10 +38,10 @@ _MEMBERSHIPS = """query($issue: ID!, $after: String) {
   node(id: $issue) {
     ... on Issue {
       id
-      projectItems(first: 100, includeArchived: false, after: $after) {
+      projectItems(first: 100, includeArchived: true, after: $after) {
         pageInfo { hasNextPage endCursor }
         nodes {
-          id
+          id isArchived
           project { id }
           fieldValueByName(name: "Status") {
             ... on ProjectV2ItemFieldSingleSelectValue { optionId }
@@ -55,7 +55,7 @@ _MEMBERSHIPS = """query($issue: ID!, $after: String) {
 _ADD = """mutation($project: ID!, $content: ID!) {
   addProjectV2ItemById(input: {projectId: $project, contentId: $content}) {
     item {
-      id
+      id isArchived
       fieldValueByName(name: "Status") {
         ... on ProjectV2ItemFieldSingleSelectValue { optionId }
       }
@@ -80,13 +80,33 @@ def _node_id(node):
 
 def _item_status(item):
     item_id = _node_id(item)
+    archived = item.get("isArchived")
+    if type(archived) is not bool:
+        raise RuntimeError("GitHub did not say whether the project item is archived")
     value = item.get("fieldValueByName")
     if value is None and "fieldValueByName" in item:
-        return item_id, None
+        return item_id, None, archived
     option = value.get("optionId") if isinstance(value, dict) else None
     if not isinstance(option, str) or not option.strip():
         raise RuntimeError("GitHub did not return a valid project item status")
-    return item_id, option
+    return item_id, option, archived
+
+
+def unique_options(options):
+    """Return option names in board order; refuse names that differ only in case."""
+    seen = {}
+    for option in options:
+        name = option.get("name") if isinstance(option, dict) else None
+        if not isinstance(name, str) or not name.strip():
+            raise RuntimeError("GitHub returned a Status option without a name")
+        seen.setdefault(name.casefold(), []).append(name)
+    repeated = [names[0] for names in seen.values() if len(names) > 1]
+    if repeated:
+        raise RuntimeError(
+            f"Project Status has duplicate options: {', '.join(repeated)}; "
+            "rename them so each column has its own name"
+        )
+    return [names[0] for names in seen.values()]
 
 
 def _page(connection, seen):
@@ -123,12 +143,11 @@ def status_options(client, number: int) -> list[str]:
     """Return the Status option names of the owner's private project in board order."""
     data = client.graphql(_OPTIONS, login=client.owner, number=number)
     project = _private((data.get("user") or {}).get("projectV2"), number)
-    options = (project.get("field") or {}).get("options") or []
-    return [o["name"] for o in options if isinstance(o.get("name"), str)]
+    return unique_options((project.get("field") or {}).get("options") or [])
 
 
 class Board:
-    """Lifecycle mode loads one page and looks up missing issues on demand."""
+    """Lifecycle mode loads one page; an issue not loaded is looked up before adding."""
 
     def __init__(self, client, number: int, *, lifecycle: bool = False, statuses=None):
         if type(number) is not int or number <= 0:
@@ -154,18 +173,17 @@ class Board:
         project = _private((data.get("user") or {}).get("projectV2"), self._number)
         project_id = _node_id(project)
         field = project.get("field") or {}
-        options = {
-            o["name"]: _node_id(o)
-            for o in field.get("options", [])
-            if o["name"] in self._names
-        }
+        found = field.get("options", [])
+        unique_options(found)
+        labels = {_node_id(o): o["name"] for o in found}
+        options = {name: key for key, name in labels.items() if name in self._names}
         missing = [name for name in self._names if name not in options]
         if missing:
             raise RuntimeError(f"Missing project Status options: {', '.join(missing)}")
-        identity = project_id, _node_id(field), options
+        identity = project_id, _node_id(field), options, labels
         if after is None:
-            self.project, self.field, self.options = identity
-        elif (self.project, self.field, self.options) != identity:
+            self.project, self.field, self.options, self._labels = identity
+        elif (self.project, self.field, self.options, self._labels) != identity:
             raise RuntimeError("Project or Status field changed during pagination")
         nodes, cursor = _page(project.get("items"), seen)
         for item in nodes:
@@ -192,16 +210,31 @@ class Board:
                 return
 
     def status(self, issue_node_id: str) -> str | None:
-        """Return a loaded card's status name, "" without one, or None if unloaded."""
-        if issue_node_id not in self.items:
+        """Return a live card's Status option name, "" without one, else None.
+
+        None means the card is not loaded or is archived.
+        """
+        card = self.items.get(issue_node_id)
+        if card is None or card[2]:
             return None
-        _, option = self.items[issue_node_id]
-        return next((n for n, o in self.options.items() if o == option), "")
+        return self._labels.get(card[1], "")
+
+    def held(self, issue_node_id: str) -> bool:
+        """Return whether a person parked the card: archived or outside the mapping."""
+        card = self.items.get(issue_node_id)
+        if card is None:
+            return False
+        _, option, archived = card
+        return archived or (
+            option in self._labels and option not in self.options.values()
+        )
 
     def ensure_item(self, issue_node_id: str, default_status: str) -> None:
+        """Add the issue once; only a card without a Status gets the default."""
         self._apply(issue_node_id, default_status, preserve=True)
 
     def set_status(self, issue_node_id: str, status: str) -> None:
+        """Move a live card to status; archived cards are never moved."""
         self._apply(issue_node_id, status, preserve=False)
 
     def _apply(self, issue: str, status: str, *, preserve: bool) -> None:
@@ -209,17 +242,21 @@ class Board:
             raise ValueError("Issue node ID required")
         if status not in self._names:
             raise ValueError(f"Unknown project status: {status}")
-        if self._after is not None and issue not in self.items:
-            self._load_membership(issue)
         if issue not in self.items:
+            self._load_membership(issue)
+        added = issue not in self.items
+        if added:
             data = self.client.graphql(_ADD, project=self.project, content=issue)
             item = (data.get("addProjectV2ItemById") or {}).get("item")
             if not item:
                 raise RuntimeError("GitHub did not return the added project item")
             self.items[issue] = _item_status(item)
-        item_id, current = self.items[issue]
+        item_id, current, archived = self.items[issue]
         target = self.options[status]
-        if current == target or (preserve and current in self.options.values()):
+        if archived or current == target:
+            return
+        mapped = current in self.options.values()
+        if preserve and current in self._labels and (mapped or not added):
             return
         data = self.client.graphql(
             _UPDATE, project=self.project, item=item_id, field=self.field, option=target
@@ -227,4 +264,4 @@ class Board:
         updated = (data.get("updateProjectV2ItemFieldValue") or {}).get("projectV2Item")
         if not updated or updated["id"] != item_id:
             raise RuntimeError("GitHub did not confirm the project status update")
-        self.items[issue] = item_id, target
+        self.items[issue] = item_id, target, False
