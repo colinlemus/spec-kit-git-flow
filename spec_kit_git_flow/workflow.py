@@ -105,8 +105,12 @@ def map_statuses(columns):
     otherwise left unused.
 
     Then backlog falls back to the first unused column, or the first column,
-    and done to the last unused column, or the last column. Finally progress
-    takes backlog's name, review progress's and ready review's when unmatched.
+    and done to the last unused column, or the last column. An unmatched
+    progress, review or ready stage then takes the first unused column with
+    an unrecognized name that sits between its nearest mapped earlier and
+    later stages. Finally progress
+    takes backlog's name, review progress's and ready review's when still
+    unmatched.
     """
     names = _usable(columns)
     if len(names) < 2:
@@ -130,9 +134,28 @@ def map_statuses(columns):
         unused = [name for name in unused if name != mapping["backlog"]]
     if "done" not in mapping:
         mapping["done"] = (unused or names)[-1]
+    _between(mapping, [n for n in names if not _known(words[n])], names)
     for earlier, stage in pairwise(STAGES):
         mapping.setdefault(stage, mapping[earlier])
     return {stage: mapping[stage] for stage in STAGES}
+
+
+def _known(words):
+    return words == ("ready",) or any(
+        _contains(words, synonyms) for synonyms in _SYNONYMS.values()
+    )
+
+
+def _between(mapping, unknown, names):
+    for index, stage in enumerate(STAGES[1:-1], 1):
+        if stage in mapping:
+            continue
+        low = max(names.index(mapping[s]) for s in STAGES[:index] if s in mapping)
+        high = min(names.index(mapping[s]) for s in STAGES[index + 1 :] if s in mapping)
+        used = set(mapping.values())
+        middle = [n for n in names[low + 1 : high] if n in unknown and n not in used]
+        if middle:
+            mapping[stage] = middle[0]
 
 
 def describe(mapping):

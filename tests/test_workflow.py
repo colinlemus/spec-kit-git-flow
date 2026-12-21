@@ -64,7 +64,17 @@ class MapStatusesTests(unittest.TestCase):
     def test_unknown_words_use_order_and_fill(self):
         self.assertEqual(
             map_statuses(["Alpha", "Beta", "Gamma"]),
-            board("Alpha", "Alpha", "Alpha", "Alpha", "Gamma"),
+            board("Alpha", "Beta", "Beta", "Beta", "Gamma"),
+        )
+
+    def test_unused_middle_columns_take_unmatched_stages_in_order(self):
+        self.assertEqual(
+            map_statuses(["Todo", "Review", "Mystery", "Done"]),
+            board("Todo", "Todo", "Review", "Mystery", "Done"),
+        )
+        self.assertEqual(
+            map_statuses(["Alpha", "Beta", "Gamma", "Delta", "Omega"]),
+            board("Alpha", "Beta", "Gamma", "Delta", "Omega"),
         )
 
     def test_review_fills_from_progress_and_ready_from_filled_review(self):
@@ -157,7 +167,7 @@ class MapStatusesTests(unittest.TestCase):
         )
         self.assertEqual(
             map_statuses(["Openness", "Doings", "Reviewed?", "Contested", "Undone"]),
-            board("Openness", "Openness", "Openness", "Openness", "Undone"),
+            board("Openness", "Doings", "Reviewed?", "Contested", "Undone"),
         )
 
     def test_exact_match_wins_over_containment(self):
