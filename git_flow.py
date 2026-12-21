@@ -6,6 +6,8 @@ import json
 import os
 import re
 import subprocess
+from contextlib import contextmanager
+from dataclasses import asdict
 from pathlib import Path
 
 from spec_kit_git_flow.catalog import branch, catalog, validate
@@ -16,6 +18,7 @@ from spec_kit_git_flow.github.client import Client
 from spec_kit_git_flow.github.issues import issues
 from spec_kit_git_flow.github.issues import sync as flow_sync
 from spec_kit_git_flow.github.setup_board import setup_board
+from spec_kit_git_flow.state import DONE, READY, derive, line, summary
 
 # Digests of every workflow earlier releases installed. Setup removes only these.
 RELEASED_WORKFLOWS = {
@@ -42,6 +45,7 @@ the issue for Done only after verification; reopen it if verification fails.
 Run sync after a spec PR merges and after pushing, opening, readying, merging or
 closing task work; it sets every status from GitHub's current state.
 """
+KEY = re.compile(r"[0-9]{3,}:[A-Z][0-9]{2,}")
 GITHUB = re.compile(
     r"(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)([\w.-]+/[\w.-]+?)(?:\.git)?"
 )
@@ -309,9 +313,68 @@ def sync(root):
             known = issues(client)
             closed = {key for key, issue in known.items() if issue["state"] == "closed"}
         print(f"Syncing {settings.remote}/{settings.main} at {sha[:12]}")
-        publish_branches(git, tasks, sha, closed)
+        rows = derive(git, tasks, sha)
+        merged = {row.key for row in rows if row.status == READY}
+        publish_branches(git, tasks, sha, closed | merged)
+        print_status(rows)
         if client is not None:
             flow_sync(client, board, tasks, known)
+
+
+def print_status(rows):
+    for row in rows:
+        if row.status != DONE:
+            print(line(row))
+    print(summary(rows))
+
+
+@contextmanager
+def fetched(root):
+    """Yield the Git access, validated tasks and commit of freshly fetched main."""
+    settings = load(root)
+    git = Git(root, settings.remote, settings.main)
+    with git.snapshot() as (specs, text, sha):
+        if text is not None:
+            parse(text)
+        tasks = catalog(specs)
+        validate(tasks)
+        yield git, tasks, sha
+
+
+def status(root, as_json=False):
+    with fetched(root) as (git, tasks, sha):
+        rows = derive(git, tasks, sha)
+    if as_json:
+        print(json.dumps([asdict(row) for row in rows], indent=2))
+        return
+    print(f"Status of {git.remote}/{git.main} at {sha[:12]}")
+    print_status(rows)
+
+
+def _reviewable(git, tasks, sha, key):
+    task = next((t for t in tasks if t.key == key), None)
+    if task is None:
+        raise ValueError(f"{key} is not a task on {git.main}")
+    if task.done:
+        raise ValueError(f"{key} is checked on {git.main}; push new commits to reopen")
+    name = branch(key)
+    tip = git.task_branches().get(name)
+    if tip is None:
+        raise ValueError(f"{name} does not exist on {git.remote}; run sync")
+    if not git.ahead(sha, tip):
+        raise ValueError(f"{name} has no commits that are not on {git.main}")
+    return tip
+
+
+def review(root, key):
+    if not KEY.fullmatch(key):
+        raise ValueError("Expected a task key like 001:T001")
+    with fetched(root) as (git, tasks, sha):
+        tip = _reviewable(git, tasks, sha, key)
+        if git.add_review(tip):
+            print(f"{key} → Code Review at {tip[:12]}")
+        else:
+            print(f"{key} is already in review at {tip[:12]}")
 
 
 def main():
@@ -320,6 +383,8 @@ def main():
     commands.add_parser("setup").add_argument("--github", action="store_true")
     commands.add_parser("publish")
     commands.add_parser("sync")
+    commands.add_parser("status").add_argument("--json", action="store_true")
+    commands.add_parser("review").add_argument("key")
     args = parser.parse_args()
     root = Path.cwd()
     try:
@@ -330,6 +395,12 @@ def main():
             return
         if args.command == "sync":
             sync(root)
+            return
+        if args.command == "status":
+            status(root, as_json=args.json)
+            return
+        if args.command == "review":
+            review(root, args.key)
             return
         setup(root)
         if args.github:
