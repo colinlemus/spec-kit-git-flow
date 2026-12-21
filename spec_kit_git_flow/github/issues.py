@@ -193,7 +193,7 @@ def reconcile(client, board, tasks, known, statuses=None, stages=None, main="mai
         for pr in pulls:
             if pr["state"] == "open":
                 _reference(client, issue, task.key, pr)
-        if board is None:
+        if board is None or board.held(node):
             continue
         current = board.status(node)
         git_stage = stages.get(task.key, BACKLOG)

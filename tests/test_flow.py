@@ -9,6 +9,7 @@ from spec_kit_git_flow.catalog import END, catalog
 from spec_kit_git_flow.github import issues
 from spec_kit_git_flow.github.client import Client, NotFound
 from spec_kit_git_flow.github.issues import sync
+from spec_kit_git_flow.stages import DEFAULTS
 from spec_kit_git_flow.tasks import parse
 
 
@@ -89,18 +90,29 @@ class Fake:
             raise AssertionError(path)
 
 
-def fake_board(**cards):
+NAMES = tuple(DEFAULTS.values())
+
+
+def fake_board(names=NAMES, **cards):
     """A board double that keeps card statuses like the real Board."""
     board = Mock()
     board.cards = dict(cards)
     board.status.side_effect = board.cards.get
     board.ensure_item.side_effect = board.cards.setdefault
     board.set_status.side_effect = board.cards.__setitem__
+    board.held.side_effect = lambda node: (
+        board.cards.get(node)
+        not in (
+            None,
+            "",
+            *names,
+        )
+    )
     return board
 
 
 def board_writes(board):
-    return [c for c in board.mock_calls if c[0] != "status"]
+    return [c for c in board.mock_calls if c[0] not in ("status", "held")]
 
 
 class Flow(unittest.TestCase):
@@ -495,6 +507,14 @@ class Reconcile(unittest.TestCase):
         self.board.cards["I1"] = "Done"
         self.assertEqual(self.status("ready"), "Ready for Testing")
 
+    def test_cards_parked_outside_the_mapping_stay_until_closed(self):
+        self.board.cards["I1"] = "Blocked"
+        self.git.pulls = [pull()]
+        self.assertEqual(self.status("review"), "Blocked")
+        self.assertEqual(self.status("ready"), "Blocked")
+        self.git.data[0]["state"] = "closed"
+        self.assertEqual(self.status(), "Done")
+
     def test_manual_progress_below_git_is_kept(self):
         self.board.cards["I1"] = "Code Review"
         self.assertEqual(self.status("progress"), "Code Review")
@@ -574,9 +594,6 @@ class NamedReconcile(unittest.TestCase):
     """Cards move to configured names, forward by stage rank."""
 
     def setUp(self):
-        self.git, self.board = Fake(), fake_board()
-        self.tasks = parse("001-search", "- [ ] T001 Find")
-        self.enterContext(patch("builtins.print"))
         self.statuses = {
             "backlog": "Todo",
             "progress": "Doing",
@@ -584,6 +601,10 @@ class NamedReconcile(unittest.TestCase):
             "ready": "QA",
             "done": "Closed",
         }
+        self.git = Fake()
+        self.board = fake_board(tuple(self.statuses.values()))
+        self.tasks = parse("001-search", "- [ ] T001 Find")
+        self.enterContext(patch("builtins.print"))
         self.stages = {}
 
     def status(self, stage=None):
