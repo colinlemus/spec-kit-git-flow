@@ -24,6 +24,8 @@ _SYNONYMS = {
         "active",
         "development",
         "in development",
+        "in dev",
+        "dev",
         "building",
     ),
     "review": (
@@ -139,6 +141,15 @@ def map_statuses(columns):
     for earlier, stage in pairwise(STAGES):
         mapping.setdefault(stage, mapping[earlier])
     return {stage: mapping[stage] for stage in STAGES}
+
+
+def working(columns):
+    """Return True when a column names in-progress, review or testing work."""
+    return any(
+        _contains(_words(name), _SYNONYMS[stage])
+        for name in _usable(columns)
+        for stage in ("progress", "review", "ready")
+    )
 
 
 def _known(words):

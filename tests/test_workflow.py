@@ -212,5 +212,44 @@ class DescribeTests(unittest.TestCase):
         self.assertEqual(describe({}), [])
 
 
+class GitLabLabelsTests(unittest.TestCase):
+    def test_gitlab_org_workflow_labels_in_priority_order(self):
+        names = [
+            "workflow::next",
+            "workflow::in dev",
+            "workflow::blocked",
+            "workflow::complete",
+            "workflow::in review",
+            "workflow::refinement",
+            "workflow::staging",
+            "workflow::ready for review",
+            "workflow::backlog",
+            "workflow::ready for development",
+            "workflow::verification",
+        ]
+        self.assertEqual(
+            map_statuses(names),
+            {
+                "backlog": "workflow::backlog",
+                "progress": "workflow::in dev",
+                "review": "workflow::in review",
+                "ready": "workflow::staging",
+                "done": "workflow::complete",
+            },
+        )
+
+
+class WorkingTests(unittest.TestCase):
+    def test_needs_a_progress_review_or_testing_column(self):
+        from spec_kit_git_flow.workflow import working
+
+        self.assertTrue(working(["To Do", "Doing", "Closed"]))
+        self.assertTrue(working(["Backlog", "Code review ✅"]))
+        self.assertTrue(working(["workflow::QA"]))
+        self.assertFalse(working(["UX", "Plan [DEPRECATED]", "frontend", "Open"]))
+        self.assertFalse(working(["Todo", "Done"]))
+        self.assertFalse(working([]))
+
+
 if __name__ == "__main__":
     unittest.main()

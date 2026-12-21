@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 
+from spec_kit_git_flow import gitlab
 from spec_kit_git_flow.catalog import branch, catalog, validate
 from spec_kit_git_flow.config import PATH, Config, load, parse
 from spec_kit_git_flow.git import Git
@@ -168,6 +169,16 @@ def import_statuses(root, columns, source):
         print(f"  {row}")
     print("Review and commit them; later runs use these names without the host.")
     return True
+
+
+def import_gitlab(root):
+    """Import the GitLab board's columns as statuses once, read-only through glab."""
+    columns, reason = gitlab.columns(Git(root, load(root).remote).url())
+    if columns is None:
+        kept = "default" if load(root).statuses == DEFAULTS else "configured"
+        print(f"Keeping the {kept} statuses; {reason}.")
+        return False
+    return import_statuses(root, columns, "the GitLab board")
 
 
 def setup(root):
@@ -456,7 +467,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     setup_command = commands.add_parser("setup")
-    setup_command.add_argument("--github", action="store_true")
+    hosts = setup_command.add_mutually_exclusive_group()
+    hosts.add_argument("--github", action="store_true")
+    hosts.add_argument("--gitlab", action="store_true")
     setup_command.add_argument("--project", type=_project_option, metavar="N")
     commands.add_parser("publish")
     commands.add_parser("sync")
@@ -485,6 +498,8 @@ def main():
         if args.github:
             url = Git(root, load(root).remote).url()
             configure(Client(repository(url)), root, project=args.project)
+        if args.gitlab:
+            import_gitlab(root)
     except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
         parser.error(str(e))
 
