@@ -472,6 +472,11 @@ class BoardSyncTests(unittest.TestCase):
         self.assertIsNone(client._token)
         if write:
             self.writes.append((method, endpoint, len(self.pages)))
+            if endpoint == "graphql":
+                card = {"id": "item-9999"}
+                return {
+                    "data": {"updateProjectV2ItemFieldValue": {"projectV2Item": card}}
+                }
             return
         if endpoint == "graphql":
             self.assertIn("projectV2(number:", data["query"])
@@ -494,22 +499,37 @@ class BoardSyncTests(unittest.TestCase):
         self.reads.append(endpoint.partition("?")[0])
         if self.reads[-1] == "repos/demo/tools/issues":
             return self.history
+        if self.reads[-1] == "repos/demo/tools/issues/1/comments":
+            return [[]]
         if self.reads[-1] == "repos/demo/tools/pulls":
             return [[]]
         self.assertTrue(self.reads[-1].startswith("repos/demo/tools/compare/main..."))
         return {"ahead_by": 0}
 
     def test_inactive_sync_reads_only_first_page_and_history(self):
-        for checked, state in (("x", "open"), (" ", "closed")):
-            with self.subTest(checked=checked, state=state):
+        for checked in ("x", " "):
+            with self.subTest(checked=checked):
                 self.pages.clear()
                 self.reads.clear()
                 self.tasks.write_text(f"- [{checked}] T001 First")
-                self.issue["state"] = state
+                self.issue["state"] = "closed"
                 self.main()
                 self.assertEqual(self.pages, [None])
                 self.assertEqual(self.reads, ["repos/demo/tools/issues"])
                 self.assertFalse(self.writes)
+
+    def test_checked_open_issue_finishes_reads_then_moves_card_and_closes(self):
+        self.tasks.write_text("- [x] T001 First")
+        self.main()
+        self.assertEqual(len(self.pages), 100)
+        self.assertEqual(
+            self.writes,
+            [
+                ("POST", "graphql", 100),
+                ("POST", "repos/demo/tools/issues/1/comments", 100),
+                ("PATCH", "repos/demo/tools/issues/1", 100),
+            ],
+        )
 
     def test_checked_catalog_still_validates_late_issue_history(self):
         self.tasks.write_text("- [x] T001 First")
