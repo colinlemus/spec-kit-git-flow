@@ -17,7 +17,7 @@ class NameTests(unittest.TestCase):
 
     def test_readme_installs_from_the_renamed_repository(self):
         readme = (ROOT / "README.md").read_text()
-        archive = f"{REPOSITORY}/archive/refs/tags/v1.1.0.zip"
+        archive = f"{REPOSITORY}/archive/refs/tags/v1.2.0.zip"
         self.assertEqual(readme.count(f"--from {archive}\n"), 2)
         self.assertIn("specify extension remove github-flow\n", readme)
         self.assertEqual(readme.count(RENAMED), 1)
