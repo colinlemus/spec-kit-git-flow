@@ -7,11 +7,11 @@ Turn open checkboxes in `specs/NNN-name/tasks.md` into GitHub issues, branches a
 From a project initialized with Spec Kit CLI 1.0.13 or later:
 
 ```sh
-specify extension add github-flow --from https://github.com/colinlemus/spec-kit-github-flow/archive/refs/tags/v0.4.0.zip
+specify extension add github-flow --from https://github.com/colinlemus/spec-kit-github-flow/archive/420329c90f32e41d26f6ad389c840e4a672a01af.zip
 specify extension list
 ```
 
-Review the download and confirm the CLI trust prompt. This is a third-party extension, not Spec Kit's built-in `github` extension. No npm package or running service is needed. For development, use `specify extension add --dev /path/to/spec-kit-github-flow` instead.
+This installs v0.4.0 from its reviewed commit, so the download cannot change. Review it and confirm the CLI trust prompt. This is a third-party extension, not Spec Kit's built-in `github` extension. No npm package or running service is needed. For development, use `specify extension add --dev /path/to/spec-kit-github-flow` instead.
 
 | Agent command (Claude skills) | What it does |
 | --- | --- |
