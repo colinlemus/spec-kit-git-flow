@@ -5,6 +5,8 @@ import re
 import subprocess
 from urllib.parse import quote, urlsplit
 
+from .workflow import working
+
 _HOST = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?")
 _SEGMENT = re.compile(r"[\w.-]+", re.ASCII)
 _SCP = re.compile(r"(?:[^@/:]+@)?([^@/:]+):(.*)", re.DOTALL)
@@ -118,7 +120,9 @@ def _board(boards):
 def columns(url):
     """Return (column names, None), or (None, a printable reason).
 
-    The first board (lowest id) gives its label lists by position, then
+    The first board (lowest id) is used only when a label list names
+    in-progress, review or testing work, so boards of teams or topics are
+    skipped. It gives its label lists by position, then
     GitLab's implicit Open column unless the board hides it, then Closed.
     Open comes last among the open columns so a board's own backlog list wins
     and Open is used only when it has none. With no label lists, the
@@ -129,7 +133,7 @@ def columns(url):
     encoded = quote(path, safe="")
     try:
         names = _board(_api(host, f"projects/{encoded}/boards?per_page=100"))
-        if names:
+        if working(names):
             return [*names, _CLOSED], None
         search = quote(_SCOPE, safe="")
         labels = _rows(
@@ -151,4 +155,4 @@ def columns(url):
     ]
     if names:
         return names, None
-    return None, f"the GitLab project has no board label lists or {_SCOPE} labels"
+    return None, f"the GitLab project has no workflow board lists or {_SCOPE} labels"

@@ -122,6 +122,21 @@ class ColumnsTests(unittest.TestCase):
         columns, _ = gitlab.columns(REMOTE)
         self.assertEqual(columns, ["workflow::Doing", "Open", "Closed"])
 
+    def test_board_of_teams_or_topics_is_not_a_workflow(self):
+        self.respond(
+            [{"id": 1, "lists": lists((0, label("UX")), (1, label("frontend")))}],
+            [{"name": "workflow::To Do"}, {"name": "workflow::Doing"}],
+        )
+        self.assertEqual(
+            gitlab.columns(REMOTE), (["workflow::To Do", "workflow::Doing"], None)
+        )
+        self.respond(
+            [{"id": 1, "lists": lists((0, label("UX")), (1, label("frontend")))}], []
+        )
+        columns, reason = gitlab.columns(REMOTE)
+        self.assertIsNone(columns)
+        self.assertIn("workflow", reason)
+
     def test_hidden_open_list_is_left_out(self):
         self.respond(
             [{"id": 1, "hide_backlog_list": True, "lists": lists((0, label("Doing")))}]
