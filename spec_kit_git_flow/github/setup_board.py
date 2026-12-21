@@ -89,8 +89,15 @@ def _create(client, owner, repo, title, wanted):
 def setup_board(client: Client, statuses=None) -> int:
     """Create or verify the titled board with an option for each configured name."""
     wanted = tuple(names(statuses).values())
-    title = f"{client.name.upper()} · Spec Kit GitHub Flow"
-    titles = {title.casefold(), f"{client.name} Spec Tasks".casefold()}
+    title = f"{client.name.upper()} · Spec Kit Git Flow"
+    titles = {
+        name.casefold()
+        for name in (
+            title,
+            f"{client.name.upper()} · Spec Kit GitHub Flow",
+            f"{client.name} Spec Tasks",
+        )
+    }
     matches = []
     after = None
     while True:
@@ -133,7 +140,7 @@ def setup_board(client: Client, statuses=None) -> int:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Create or verify a private Spec Kit GitHub Flow board"
+        description="Create or verify a private Spec Kit Git Flow board"
     )
     parser.add_argument("repository", metavar="owner/repo")
     args = parser.parse_args(argv)
