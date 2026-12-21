@@ -4,6 +4,7 @@ import io
 import os
 import re
 import subprocess
+import sys
 import tarfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -95,7 +96,7 @@ class Git:
         if result.returncode:
             self.fetch_failed(shallow)
         if shallow:
-            print("Fetched the full history of this shallow clone")
+            print("Fetched the full history of this shallow clone", file=sys.stderr)
         name = f"{self.refs}/heads/{self.main}^{{commit}}"
         sha = self.run("rev-parse", "--verify", "--quiet", name).stdout.decode().strip()
         if not SHA.fullmatch(sha):

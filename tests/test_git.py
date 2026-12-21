@@ -1,6 +1,7 @@
 import io
 import json
 import subprocess
+import sys
 import tarfile
 import unittest
 from contextlib import redirect_stderr
@@ -305,6 +306,12 @@ class ShallowTests(Repository):
         self.assertRegex(self.printed(), r"001:T001  Ready for Testing  task/001-T001")
         self.assertRegex(self.printed(), r"001:T003  Backlog +task/001-T003")
         self.assertIn("Fetched the full history of this shallow clone", self.printed())
+        note = [
+            c
+            for c in self.output.call_args_list
+            if c.args == ("Fetched the full history of this shallow clone",)
+        ]
+        self.assertEqual([c.kwargs.get("file") for c in note], [sys.stderr])
         self.assertEqual(git(clone, "rev-parse", "--is-shallow-repository"), "false")
 
     def test_shallow_clone_that_cannot_be_deepened_is_refused(self):
