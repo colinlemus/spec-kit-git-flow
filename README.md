@@ -15,11 +15,11 @@ This installs v0.4.0 from its reviewed commit, so the download cannot change. Re
 
 | Agent command (Claude skills) | What it does |
 | --- | --- |
-| `/speckit-github-flow-setup` | Adds guidance to AGENTS.md and the constitution, removes an unmodified workflow from earlier releases, and configures the private board. Remote configuration requires approval. |
-| `/speckit-github-flow-publish` | Runs automatically after task generation in hook-aware agents. Checks the active feature, shows planned branch names and guides the publication PR. |
-| `/speckit-github-flow-sync` | Creates missing issues, branches, blocker links and cards from reviewed main, then sets every card's status from GitHub's current state. |
+| `/speckit-git-flow-setup` | Adds guidance to AGENTS.md and the constitution, removes an unmodified workflow from earlier releases, and configures the private board. Remote configuration requires approval. |
+| `/speckit-git-flow-publish` | Runs automatically after task generation in hook-aware agents. Checks the active feature, shows planned branch names and guides the publication PR. |
+| `/speckit-git-flow-sync` | Creates missing issues, branches, blocker links and cards from reviewed main, then sets every card's status from GitHub's current state. |
 
-Other integrations may display dotted commands such as `/speckit.github-flow.setup`. The required `after_tasks` hook is an agent instruction, not a background watcher. It never treats local drafts as published work. Merge the spec and checklist PR, then run sync to create issues and branches. Do **not** run another task-to-issue importer in parallel.
+Other integrations may display dotted commands such as `/speckit.git-flow.setup`. The required `after_tasks` hook is an agent instruction, not a background watcher. It never treats local drafts as published work. Merge the spec and checklist PR, then run sync to create issues and branches. Do **not** run another task-to-issue importer in parallel.
 
 ### Upgrade from v0.3.0 or earlier
 
@@ -32,7 +32,7 @@ Only issues authored by the repository owner or `github-actions[bot]` (from earl
 From the consumer root, if not using an agent:
 
 ```sh
-flow=.specify/extensions/github-flow/github_flow.py
+flow=.specify/extensions/git-flow/git_flow.py
 python3 -B "$flow" setup
 python3 -B "$flow" setup --github
 python3 -B "$flow" publish
@@ -43,7 +43,7 @@ Local setup preserves existing instructions and refuses a conflicting workflow. 
 
 `sync` fetches `origin/main` and reads only the specs and board configuration committed there, never your working tree. Only the repository owner can sync; anyone else stops before any write. Without `.specify/github-flow.json` on main it warns and skips the board, while issue, branch, blocker and PR reference updates still work. Run one sync at a time.
 
-Removing the extension with `specify extension remove github-flow` unregisters its commands and hook. Review and remove the guidance separately if retiring the flow. Existing GitHub issues, branches and board data are not deleted.
+Removing the extension with `specify extension remove git-flow` unregisters its commands and hook. Review and remove the guidance separately if retiring the flow. Existing GitHub issues, branches and board data are not deleted.
 
 ## Checklist conventions
 

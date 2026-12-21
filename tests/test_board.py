@@ -4,9 +4,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from github_flow import run_sync
-from spec_kit_github_flow.board import Board
-from spec_kit_github_flow.client import Client
+from git_flow import run_sync
+from spec_kit_git_flow.github.board import Board
+from spec_kit_git_flow.github.client import Client
 
 
 def item(issue, option=None):
@@ -313,7 +313,7 @@ class BoardSyncTests(unittest.TestCase):
         self.writes = []
         self.enterContext(
             patch(
-                "spec_kit_github_flow.client.Client._api",
+                "spec_kit_git_flow.github.client.Client._api",
                 autospec=True,
                 side_effect=self.api,
             )

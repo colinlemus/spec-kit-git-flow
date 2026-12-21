@@ -19,8 +19,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from github_flow import repository
-from spec_kit_github_flow.client import Client
+from git_flow import repository
+from spec_kit_git_flow.github.client import Client
 
 WHEEL = "specify_cli-1.0.13-py3-none-any.whl"
 URL = (

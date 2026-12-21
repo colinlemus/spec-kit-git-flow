@@ -1,4 +1,4 @@
-"""Spec Kit GitHub Flow commands, run from a consuming project root."""
+"""Spec Kit Git Flow commands, run from a consuming project root."""
 
 import argparse
 import hashlib
@@ -12,11 +12,11 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from spec_kit_github_flow.board import Board
-from spec_kit_github_flow.client import Client
-from spec_kit_github_flow.flow import branch, catalog, validate
-from spec_kit_github_flow.flow import sync as flow_sync
-from spec_kit_github_flow.setup_board import setup_board
+from spec_kit_git_flow.catalog import branch, catalog, validate
+from spec_kit_git_flow.github.board import Board
+from spec_kit_git_flow.github.client import Client
+from spec_kit_git_flow.github.issues import sync as flow_sync
+from spec_kit_git_flow.github.setup_board import setup_board
 
 # Digests of every workflow earlier releases installed. Setup removes only these.
 RELEASED_WORKFLOWS = {

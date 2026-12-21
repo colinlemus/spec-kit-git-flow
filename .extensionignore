@@ -1,10 +1,13 @@
 /*
 !extension.yml
 !README.md
-!github_flow.py
+!git_flow.py
 !commands/
 commands/?*
 !commands/*.md
-!spec_kit_github_flow/
-spec_kit_github_flow/?*
-!spec_kit_github_flow/*.py
+!spec_kit_git_flow/
+spec_kit_git_flow/?*
+!spec_kit_git_flow/*.py
+!spec_kit_git_flow/github/
+spec_kit_git_flow/github/?*
+!spec_kit_git_flow/github/*.py
