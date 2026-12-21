@@ -3,7 +3,8 @@
 import re
 from itertools import pairwise
 
-STAGES = ("backlog", "progress", "review", "ready", "done")
+from .stages import STAGES
+
 _SYNONYMS = {
     "backlog": (
         "backlog",
