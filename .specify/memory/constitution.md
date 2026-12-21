@@ -30,9 +30,9 @@ Amend this file by reviewed merge with rationale and migration impact. Use major
 versions for incompatible rules, minor for new principles, patch for corrections.
 Check the plan and each change against these principles. Record any exception
 and its owner approval in the review. 3.0.0 is major because the required
-platform and the merge rule change. 3.1.0 adds GitLab as an equal host.
+platform and the merge rule change. 3.1.0 adds GitLab as an equal host; 3.1.1 names MRs and issue closing.
 
-**Version**: 3.1.0 | **Ratified**: 2026-12-18 | **Last Amended**: 2026-12-21
+**Version**: 3.1.1 | **Ratified**: 2026-12-18 | **Last Amended**: 2026-12-21
 
 ## Spec Kit Git Flow
 
@@ -44,9 +44,10 @@ open task (task/001-T001). Push work for In Progress. Do not check task boxes
 on task branches; uncheck any [X] that /speckit-implement adds before merging.
 For Code Review, run `/speckit.git-flow.review KEY` or
 `python3 -B .specify/extensions/git-flow/git_flow.py review KEY`, or open a
-non-draft PR when the GitHub host is configured. Merge with a merge commit for
+non-draft GitHub PR or GitLab MR when that host is configured. Merge with a merge commit for
 Ready for Testing; new commits on the task branch reopen a merged task. Check
-the task's box on main after verification for Done. Done is final: to reopen a
-Done task, uncheck its box on main through review. Run sync or status after a
+the task's box on main after verification for Done; sync then closes the task's issue on a configured
+host. Done is final: to reopen a Done task, uncheck its box on main through
+review and reopen its issue. Run sync or status after a
 spec merges and after task work. While this repository keeps the GitHub host,
 reference issues with Refs #number, not closing keywords.
