@@ -2,7 +2,7 @@ schema_version: "1.0"
 extension:
   id: git-flow
   name: Spec Kit Git Flow
-  version: "1.1.0"
+  version: "1.2.0"
   description: Publish Spec Kit tasks as Git branches on any remote and derive their status from Git; optionally mirror them to GitHub issues and a private Projects board.
   category: integration
   effect: read-write

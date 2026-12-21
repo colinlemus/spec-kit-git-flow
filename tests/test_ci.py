@@ -1,5 +1,6 @@
 import hashlib
 import os
+import re
 import subprocess
 import unittest
 from pathlib import Path
@@ -8,10 +9,13 @@ from unittest.mock import Mock, patch
 
 from tools import ci
 
+ROOT = Path(__file__).resolve().parents[1]
 SHA = "a" * 40
 GOOD = b"verified wheel"
 NOTE = "ci/local: success · 5 tests passed with specify 1.0.13"
 RUN = subprocess.run
+MANIFEST = 'schema_version: "1.0"\nextension:\n  id: demo\n  version: "{}"\n'
+SHIPPED = "/*\n!extension.yml\n!pkg/\npkg/?*\n!pkg/*.py\n"
 
 
 def git(cwd, *args):
@@ -70,6 +74,9 @@ class CITests(unittest.TestCase):
         self.pushed = 0
         self.noted = 0
         self.calls = []
+        self.added = None
+        self.removed = 0
+        self.release = self.enterContext(patch.object(ci, "release"))
         self.enterContext(patch("tools.ci.subprocess.run", side_effect=self.fake_run))
 
     def settings(self, text):
@@ -104,6 +111,10 @@ class CITests(unittest.TestCase):
                 code = self.pushed
             elif command == "notes":
                 code = self.noted
+            elif args[1:3] == ["worktree", "add"] and self.added:
+                raise self.added
+            elif args[1:3] == ["worktree", "remove"]:
+                code = self.removed
         elif args[-1] == "--version":
             out = "specify 1.0.13\n"
         elif "unittest" in args:
@@ -118,6 +129,9 @@ class CITests(unittest.TestCase):
     def ran(self, word):
         return [args for args, _ in self.calls if word in args]
 
+    def printed(self):
+        return "\n".join(str(c.args) for c in self.output.call_args_list)
+
     def recorded(self):
         (notes,) = self.ran("notes")
         self.assertEqual(notes[-3:], ["-m", notes[-2], SHA])
@@ -125,6 +139,8 @@ class CITests(unittest.TestCase):
         self.assertRegex(temp, r"^refs/notes/ci-local-[0-9]+$")
         (push,) = self.ran("push")
         self.assertEqual(push[-1], f"{temp}:refs/notes/ci")
+        self.assertIn("--no-follow-tags", push)
+        self.assertIn("--no-recurse-submodules", push)
         self.assertEqual(self.ran("update-ref")[-1][-1], temp)
         return notes[-2], push
 
@@ -149,6 +165,120 @@ class CITests(unittest.TestCase):
         self.assertEqual(worktree[0][-1], SHA)
         self.assertEqual(worktree[1][1:3], ["worktree", "remove"])
         self.assertEqual(str(kwargs["cwd"]), worktree[0][-2])
+        self.release.assert_called_once_with("origin", SHA)
+        self.assertEqual(env["GIT_CONFIG_NOSYSTEM"], "1")
+        self.assertEqual(env["GIT_CONFIG_GLOBAL"], os.devnull)
+        self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+
+    def test_dependencies_install_only_from_the_hashed_lock(self):
+        self.assertEqual(ci.main([]), 0)
+        (venv,) = [(a, k) for a, k in self.calls if "venv" in a]
+        (pip,) = [(a, k) for a, k in self.calls if "pip" in a]
+        for args, kwargs in (venv, pip):
+            self.assertEqual(args[1:3], ["-I", "-m"])
+            self.assertNotEqual(Path(kwargs["cwd"]), self.root)
+            self.assertNotIn("XDG_CACHE_HOME", kwargs["env"])
+        args = pip[0]
+        for flag in ("--require-hashes", "--only-binary=:all:", "--no-deps"):
+            self.assertIn(flag, args)
+        locks = [args[i + 1] for i, a in enumerate(args) if a == "-r"]
+        self.assertEqual(locks[0], str(self.root / "tools/specify-requirements.txt"))
+        self.assertEqual(len(locks), 2)
+        self.assertNotIn(ci.WHEEL, [Path(a).name for a in args])
+
+    def test_verified_wheel_is_pinned_by_digest_for_pip(self):
+        texts = []
+
+        def capture(args, **kwargs):
+            if "pip" in [str(a) for a in args]:
+                lock = [str(a) for a in args][-1]
+                texts.append(Path(lock).read_text())
+            return self.fake_run(args, **kwargs)
+
+        with patch("tools.ci.subprocess.run", side_effect=capture):
+            self.assertEqual(ci.main([]), 0)
+        (text,) = texts
+        self.assertRegex(
+            text.strip(),
+            rf"^file:///\S+/{re.escape(ci.WHEEL)} --hash=sha256:{ci.DIGEST}$",
+        )
+
+    def test_lock_pins_the_whole_closure_with_hashes(self):
+        text = (ROOT / "tools/specify-requirements.txt").read_text()
+        blocks = re.split(r"\n(?=\S)", text.strip())
+        names = set()
+        for block in blocks:
+            head, *hashes = [line.strip(" \\") for line in block.splitlines()]
+            name, version = head.split("==")
+            self.assertRegex(name, r"^[a-z0-9-]+$")
+            self.assertRegex(version, r"^[0-9][0-9a-z.]*$")
+            self.assertTrue(hashes, name)
+            for line in hashes:
+                self.assertRegex(line, r"^--hash=sha256:[0-9a-f]{64}$")
+            names.add(name)
+        self.assertEqual(len(names), len(blocks))
+        self.assertLessEqual(
+            {
+                "click",
+                "colorama",
+                "json5",
+                "packaging",
+                "pathspec",
+                "pyyaml",
+                "readchar",
+                "rich",
+                "typer",
+            },
+            names,
+        )
+        self.assertNotIn("specify-cli", names)
+
+    def test_failed_status_post_still_records_the_note(self):
+        for failures in (
+            [RuntimeError("secret-token refused"), None],
+            [None, OSError("secret-token gone")],
+        ):
+            with self.subTest(failures=failures):
+                self.client.rest.reset_mock()
+                self.output.reset_mock()
+                self.calls.clear()
+                self.client.rest.side_effect = failures
+                self.assertEqual(ci.main([]), 0)
+                self.assertEqual(self.recorded()[0], NOTE)
+                self.assertTrue(self.ran("unittest"))
+                self.assertIn("warning", self.printed())
+                self.assertNotIn("secret", self.printed())
+
+    def test_released_version_with_other_shipped_files_is_refused(self):
+        self.release.side_effect = ci.CIError(
+            "v1.1.0 already tags other shipped files; bump the version in extension.yml"
+        )
+        self.assertEqual(ci.main([]), 1)
+        self.assertIn("bump the version in extension.yml", self.printed())
+        self.client.rest.assert_not_called()
+        self.assertFalse(self.ran("worktree") or self.ran("notes"))
+        self.download.assert_not_called()
+
+    def test_interrupted_worktree_add_is_removed(self):
+        for removed in (0, 128):
+            with self.subTest(removed=removed):
+                self.calls.clear()
+                self.added = subprocess.TimeoutExpired("git", 120)
+                self.removed = removed
+                self.assertEqual(ci.main([]), 1)
+                worktree = self.ran("worktree")
+                source = worktree[0][-2]
+                self.assertEqual(
+                    worktree[1][1:],
+                    ["worktree", "remove", "--force", "--force", source],
+                )
+                if removed:
+                    self.assertEqual(worktree[2][1:], ["worktree", "unlock", source])
+                    self.assertEqual(worktree[3][1:], ["worktree", "prune"])
+                else:
+                    self.assertEqual(len(worktree), 2)
+                self.assertFalse(self.ran("unittest"))
+                self.assertTrue(self.recorded()[0].startswith("ci/local: failure · "))
 
     def test_unsafe_revisions_are_refused_before_any_status(self):
         for field, value in (
@@ -181,8 +311,7 @@ class CITests(unittest.TestCase):
         self.assertFalse(self.ran("push"))
         (notes,) = self.ran("notes")
         self.assertEqual(self.ran("update-ref")[-1][-1], notes[2][len("--ref=") :])
-        printed = "\n".join(str(c.args) for c in self.output.call_args_list)
-        self.assertIn("user.name and user.email", printed)
+        self.assertIn("user.name and user.email", self.printed())
 
     def test_github_status_only_with_github_host_on_github(self):
         for text, origin, legacy, posted in (
@@ -268,6 +397,7 @@ class NotesTests(unittest.TestCase):
         ):
             git(self.root, "config", key, value)
         (self.root / ".specify").mkdir()
+        (self.root / "extension.yml").write_text(MANIFEST.format("1.0.0"))
         self.sha = self.commit('{"remote": "forge"}\n')
         self.output = self.enterContext(patch("builtins.print"))
         self.enterContext(patch.object(ci, "ROOT", self.root))
@@ -303,6 +433,9 @@ class NotesTests(unittest.TestCase):
     def clean(self):
         self.assertFalse(
             git(self.root, "for-each-ref", "--format=%(refname)", "refs/notes/")
+        )
+        self.assertFalse(
+            git(self.root, "for-each-ref", "--format=%(refname)", "refs/ci-local/")
         )
         self.assertNotIn("secret", self.printed())
 
@@ -380,3 +513,125 @@ class NotesTests(unittest.TestCase):
         self.assertEqual(len(self.pushes()), 1)
         self.assertEqual(git(self.bare, "rev-parse", "refs/notes/ci"), self.sha)
         self.clean()
+
+
+class ReleaseTests(unittest.TestCase):
+    def setUp(self):
+        self.base = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.bare = self.base / "secret-remote.git"
+        git(self.base, "init", "--quiet", "--bare", "-b", "main", str(self.bare))
+        self.root = self.clone("work")
+        self.write(
+            {
+                "extension.yml": MANIFEST.format("1.0.0"),
+                ".extensionignore": SHIPPED,
+                "pkg/flow.py": "one\n",
+                "pkg/data.json": "{}\n",
+                "tests/test_flow.py": "one\n",
+            }
+        )
+        self.tagged = self.commit("release")
+        git(self.root, "tag", "-a", "-m", "release", "v1.0.0")
+        git(self.root, "push", "--quiet", "origin", "main", "v1.0.0")
+        self.enterContext(patch.object(ci, "ROOT", self.root))
+        self.output = self.enterContext(patch("builtins.print"))
+
+    def clone(self, name):
+        git(self.base, "clone", "--quiet", str(self.bare), name)
+        path = self.base / name
+        for key, value in (
+            ("user.name", "t"),
+            ("user.email", "t@example.com"),
+            ("commit.gpgsign", "false"),
+            ("tag.gpgsign", "false"),
+        ):
+            git(path, "config", key, value)
+        return path
+
+    def write(self, files, root=None):
+        for name, text in files.items():
+            path = (root or self.root) / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+
+    def commit(self, message, root=None):
+        git(root or self.root, "add", "-A")
+        git(root or self.root, "commit", "--quiet", "--allow-empty", "-m", message)
+        return git(root or self.root, "rev-parse", "HEAD")
+
+    def check(self, sha=None):
+        return ci.release("origin", sha or git(self.root, "rev-parse", "HEAD"))
+
+    def refused(self, sha=None):
+        with self.assertRaises(ci.CIError) as caught:
+            self.check(sha)
+        message = str(caught.exception)
+        self.assertIn("v1.0.0", message)
+        self.assertIn("bump the version in extension.yml", message)
+        self.assertNotIn("secret", message)
+        return message
+
+    def leftovers(self):
+        return git(self.root, "for-each-ref", "--format=%(refname)", "refs/ci-local/")
+
+    def test_tagged_commit_and_unshipped_changes_pass(self):
+        self.assertIsNone(self.check(self.tagged))
+        self.write(
+            {
+                "tests/test_flow.py": "two\n",
+                "pkg/data.json": "[]\n",
+                "README.notes": "x\n",
+                ".extensionignore": SHIPPED + "# reviewed\n",
+            }
+        )
+        self.assertIsNone(self.check(self.commit("tests only")))
+        self.assertFalse(self.leftovers())
+
+    def test_shipped_change_under_released_version_is_refused(self):
+        for files in (
+            {"pkg/flow.py": "two\n"},
+            {"pkg/new.py": "new\n"},
+            {".extensionignore": SHIPPED + "!tests/\n"},
+        ):
+            with self.subTest(files=files):
+                git(self.root, "reset", "--quiet", "--hard", self.tagged)
+                git(self.root, "clean", "-fdq")
+                self.write(files)
+                self.refused(self.commit("shipped"))
+        git(self.root, "rm", "--quiet", "pkg/flow.py")
+        self.refused(self.commit("removed"))
+
+    def test_bumped_version_passes(self):
+        self.write({"pkg/flow.py": "two\n", "extension.yml": MANIFEST.format("1.1.0")})
+        self.assertIsNone(self.check(self.commit("bump")))
+        self.assertFalse(self.leftovers())
+
+    def test_local_only_tag_is_checked(self):
+        git(self.root, "push", "--quiet", "origin", ":refs/tags/v1.0.0")
+        self.write({"pkg/flow.py": "two\n"})
+        self.refused(self.commit("shipped"))
+
+    def test_remote_tag_at_unknown_commit_is_fetched_privately(self):
+        git(self.root, "tag", "-d", "v1.0.0")
+        git(self.root, "push", "--quiet", "origin", ":refs/tags/v1.0.0")
+        other = self.clone("other")
+        self.write({"pkg/flow.py": "elsewhere\n"}, other)
+        self.commit("elsewhere", other)
+        git(other, "tag", "-a", "-m", "other", "v1.0.0")
+        git(other, "push", "--quiet", "origin", "v1.0.0")
+        self.refused()
+        self.assertFalse(self.leftovers())
+        self.assertFalse(git(self.root, "tag", "--list"))
+        self.assertNotIn("secret", str(self.output.call_args_list))
+
+    def test_unreadable_remote_or_manifest_is_refused(self):
+        sha = git(self.root, "rev-parse", "HEAD")
+        with self.assertRaises(ci.CIError) as caught:
+            ci.release("missing", sha)
+        self.assertNotIn("secret", str(caught.exception))
+        for text in ("extension:\n  id: demo\n", 'version: "1.0.0"\n'):
+            with self.subTest(text=text):
+                self.write({"extension.yml": text})
+                with self.assertRaises(ci.CIError) as caught:
+                    self.check(self.commit("manifest"))
+                self.assertIn("extension.yml", str(caught.exception))

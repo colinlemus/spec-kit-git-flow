@@ -34,20 +34,37 @@ A pure function `map_statuses(columns)` turns an ordered list of a host's
 column names into a stage mapping. It is used by both importers and is the
 same everywhere.
 
-- **Match by meaning first:** compare case-insensitively with punctuation and
-  spacing ignored, against a synonym list for each stage.
-  - backlog: backlog, todo, to do, open, new, icebox, planned
-  - progress: in progress, doing, wip, started, active, development
-  - review: review, in review, code review, reviewing, pr
-  - ready: ready for testing, testing, qa, verify, verification, staging,
-    ready for qa
-  - done: done, closed, complete, completed, shipped, released
-- **Then by order:** if backlog or done is still unmatched, use the first or
-  last column. Any other unmatched stage takes the name of the nearest earlier
-  matched stage (review → progress, ready → review). Each column is used once
-  by the meaning pass.
-- **No usable columns** (an empty list, or fewer than two distinct names):
-  return `None`. The caller then keeps the defaults.
+- **Match by meaning first:** compare case-insensitively with punctuation,
+  emoji, spacing and a `scope::` prefix ignored, against a synonym list for
+  each stage. Each column serves one stage.
+  - backlog: backlog, todo, to do, open, new, planned, triage, inbox, up
+    next, ready for development
+  - progress: in progress, doing, wip, started, active, working,
+    development, in dev, building, implementation, coding
+  - review: review, in review, code review, reviewing, pr, pull request
+  - ready: ready for testing, testing, qa, ready for qa, uat, verify,
+    verification, staging
+  - done: done, closed, complete, completed, shipped, released, deployed,
+    live, production, prod, finished, resolved
+- **Non-workflow columns are never stages:** blocked, on hold, paused,
+  parked, cancelled, won't fix, won't do, rejected, declined, duplicate,
+  archive(d), icebox, priority, urgent, P0–P9, and a bare Now, Next or Later
+  are left out before any rule runs. Waiting or awaiting is left out unless
+  the name also names a stage ("Waiting for review" is review).
+- **Negated names mean backlog:** a name with "not" ("Not started", "Not
+  done") is backlog, never progress or done.
+- **Whole names before containment:** each stage first takes the first
+  column whose whole name is a synonym, done first. Done by containment
+  ("Dev complete") counts only when it is the last workflow column; otherwise
+  done takes the last column if its name is unknown. Other stages then take
+  the first unused column containing a synonym ("Code review ✅").
+- **Then by order:** an unmatched backlog takes a bare "Ready", else an
+  unknown column, before the first working column, else shares that working
+  column. An unmatched progress, review or ready takes the first unknown
+  column between its mapped neighbours, else the name of the stage before it.
+- **Import nothing** (return `None`, keep the defaults) when there are fewer
+  than two distinct names, no progress, review or testing column, or no
+  distinct done column.
 - The returned mapping is printed for the owner to review before committing.
 
 ## US3 — One-time import from GitHub Projects

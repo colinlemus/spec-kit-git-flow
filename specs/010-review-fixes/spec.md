@@ -82,8 +82,10 @@ unmapped board columns, the Done rule) makes it 1.2.0.
 - `tools/ci.py` installs the Specify CLI and its dependencies from a hashed
   lock with `--require-hashes`, isolates Git config and prompts, never pushes
   tags, cleans up a half-created worktree, still writes the note when posting
-  the GitHub status fails, and refuses when the manifest version is already
-  tagged at another commit. Tests isolate Git config too.
+  the GitHub status fails, and refuses when the tag `v<version>` of the
+  manifest version, locally or on the remote, holds shipped files (per
+  `.extensionignore`) that differ from the tested commit's; spec, test and
+  tool changes after a release still pass. Tests isolate Git config too.
 - The project ships a LICENSE; docs cover upgrading from 1.0, shallow clones,
   minimum Git and Python, dependent branches, Done, and the JSON fields.
 - 1.2.0 is released from main after every task is verified.

@@ -842,7 +842,32 @@ class SyncTests(unittest.TestCase):
         )
         self.assertEqual(self.task_branches(), "refs/heads/task/001-T001")
         self.assertNotIn("github.com", str(self.output.call_args_list))
-        self.assertEqual(self.flow_sync.call_args.kwargs, {"statuses": DEFAULTS})
+        self.assertEqual(
+            self.flow_sync.call_args.kwargs,
+            {"statuses": DEFAULTS, "stages": {"001:T001": "backlog"}, "main": "main"},
+        )
+
+    def test_sync_passes_git_stages_and_the_configured_main(self):
+        tree = self.main + "^{tree}"
+        work = git(self.root, "commit-tree", tree, "-p", self.main, "-m", "work")
+        merge = git(
+            self.root,
+            "commit-tree",
+            tree,
+            "-p",
+            self.main,
+            "-p",
+            work,
+            "-m",
+            "Merge branch 'task/001-T001'",
+        )
+        git(self.root, "push", "--quiet", "origin", f"{merge}:refs/heads/trunk")
+        self.config.write_text('{"main": "trunk"}\n')
+        flow.sync(self.root)
+        kwargs = self.flow_sync.call_args.kwargs
+        self.assertEqual(kwargs["main"], "trunk")
+        self.assertEqual(kwargs["stages"], {"001:T001": "ready"})
+        self.assertEqual(self.task_branches(), "")
 
     def test_sync_maps_statuses_from_reviewed_main(self):
         reviewed = {"review": "In Review", "ready": "QA"}
@@ -854,7 +879,7 @@ class SyncTests(unittest.TestCase):
         self.board.assert_called_once_with(
             self.client, 4, lifecycle=True, statuses=expected
         )
-        self.assertEqual(self.flow_sync.call_args.kwargs, {"statuses": expected})
+        self.assertEqual(self.flow_sync.call_args.kwargs["statuses"], expected)
         self.assertIn("0 In Review, 0 QA", str(self.output.call_args_list[-1]))
 
     def test_only_the_owner_can_sync(self):
