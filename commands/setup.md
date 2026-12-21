@@ -20,6 +20,20 @@ private Projects board, confirm the GitHub owner/repo, then run
 creates or verifies the private project and issue label and writes the
 `github` key to `.specify/git-flow.json`, copying an existing
 SPECKIT_PROJECT_NUMBER variable once. It needs the repository owner's GitHub
-CLI login with the `project` scope; never put tokens in chat or files. Report
-any missing access. Submit only the reviewed setup changes via the repository's
-normal PR process. Do not merge automatically.
+CLI login with the `project` scope; never put tokens in chat or files. To
+adopt an existing private project of the repository owner instead, add
+`--project N`.
+
+Setup can import the team's existing workflow names once into the `statuses`
+key of `.specify/git-flow.json`, only when that key is absent. With
+`--github` it reads the project's Status options. If the repository is on
+GitLab and the owner wants its board names, run
+`python3 -B .specify/extensions/git-flow/git_flow.py setup --gitlab`. It reads
+the issue board or `workflow::` labels once through the operator's own `glab`
+login, read-only, and keeps the defaults with an explanation when glab or the
+board is unavailable. Show the owner the printed stage → name mapping and have
+them review or edit it before committing. To import again, delete the key and
+rerun setup.
+
+Report any missing access. Submit only the reviewed setup changes via the
+repository's normal PR process. Do not merge automatically.

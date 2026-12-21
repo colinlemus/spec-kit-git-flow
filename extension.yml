@@ -2,7 +2,7 @@ schema_version: "1.0"
 extension:
   id: git-flow
   name: Spec Kit Git Flow
-  version: "1.0.0"
+  version: "1.1.0"
   description: Publish Spec Kit tasks as Git branches on any remote and derive their status from Git; optionally mirror them to GitHub issues and a private Projects board.
   category: integration
   effect: read-write
@@ -18,11 +18,13 @@ requires:
       required: true
     - name: gh
       required: false
+    - name: glab
+      required: false
 provides:
   commands:
     - name: speckit.git-flow.setup
       file: commands/setup.md
-      description: Add or update the guidance, migrate 0.x configuration and optionally configure the GitHub host.
+      description: Add or update the guidance, migrate 0.x configuration, optionally configure the GitHub host and import the host's workflow statuses once.
     - name: speckit.git-flow.publish
       file: commands/publish.md
       description: Validate the active checklist and prepare its publication PR.
@@ -46,3 +48,4 @@ tags:
   - tasks
   - status
   - github
+  - gitlab
