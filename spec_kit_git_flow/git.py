@@ -1,0 +1,119 @@
+"""Host-neutral Git access: fetch reviewed main and create task branches."""
+
+import io
+import re
+import subprocess
+import tarfile
+from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from .config import PATH
+
+SHA = re.compile(r"[0-9a-f]{40}")
+TASK = re.compile(r"task/[0-9]{3,}-[A-Z][0-9]{2,}")
+
+
+class Git:
+    """Run Git in a project without printing remote URLs or Git's own errors."""
+
+    def __init__(self, root, remote="origin", main="main"):
+        self.root = root
+        self.remote = remote
+        self.main = main
+        self.refs = f"refs/git-flow/{remote}"
+
+    def run(self, *args, check=True, timeout=60):
+        result = subprocess.run(
+            ["git", *args],
+            cwd=self.root,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=timeout,
+        )
+        if check and result.returncode:
+            raise ValueError(
+                f"git {args[0]} failed; check the {self.remote} remote and {self.main}"
+            )
+        return result
+
+    def url(self):
+        result = self.run("remote", "get-url", self.remote, check=False, timeout=10)
+        if result.returncode:
+            raise ValueError(f"No Git remote named {self.remote}")
+        return result.stdout.decode().strip()
+
+    def fetch(self):
+        """Fetch main, task branches and notes into refs/git-flow/<remote>/."""
+        self.url()
+        self.run(
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--prune",
+            "--no-write-fetch-head",
+            "--no-recurse-submodules",
+            "--refmap=",
+            self.remote,
+            f"+refs/heads/{self.main}:{self.refs}/heads/{self.main}",
+            f"+refs/heads/task/*:{self.refs}/heads/task/*",
+            f"+refs/notes/git-flow*:{self.refs}/notes/git-flow*",
+            timeout=120,
+        )
+        name = f"{self.refs}/heads/{self.main}^{{commit}}"
+        sha = self.run("rev-parse", "--verify", "--quiet", name).stdout.decode().strip()
+        if not SHA.fullmatch(sha):
+            raise ValueError(f"Unexpected {self.main} commit ID")
+        return sha
+
+    def task_branches(self):
+        prefix = f"{self.refs}/heads/"
+        rows = self.run(
+            "for-each-ref", "--format=%(objectname) %(refname)", prefix + "task/"
+        )
+        branches = {}
+        for line in rows.stdout.decode().splitlines():
+            sha, _, name = line.partition(" ")
+            branches[name.removeprefix(prefix)] = sha
+        return branches
+
+    def show(self, sha, path):
+        """Return a regular file's bytes at a commit, or None when it is absent."""
+        row = self.run("ls-tree", "-z", "--full-tree", sha, "--", path).stdout.decode()
+        if not row:
+            return None
+        mode, kind, _ = row.split(" ", 2)
+        if kind != "blob" or mode not in ("100644", "100755"):
+            raise ValueError(f"Expected a regular file at {path} on {self.main}")
+        return self.run("cat-file", "blob", f"{sha}:{path}").stdout
+
+    @contextmanager
+    def snapshot(self):
+        """Yield specs, git-flow.json text and commit from a fresh fetch of main."""
+        sha = self.fetch()
+        archive = self.run("archive", "--format=tar", sha, "specs").stdout
+        config = self.show(sha, PATH)
+        text = None if config is None else config.decode("utf-8")
+        with TemporaryDirectory(prefix="git-flow-main-") as tmp:
+            with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+                tar.extractall(tmp, filter="data")
+            yield Path(tmp) / "specs", text, sha
+
+    def push_branch(self, name, sha):
+        """Create a task branch on the remote; never move an existing one."""
+        if not TASK.fullmatch(name) or not SHA.fullmatch(sha):
+            raise ValueError(f"Refusing to push {name!r}")
+        ref = f"refs/heads/{name}"
+        result = self.run(
+            "push",
+            "--quiet",
+            f"--force-with-lease={ref}:",
+            self.remote,
+            f"{sha}:{ref}",
+            check=False,
+            timeout=120,
+        )
+        if result.returncode:
+            raise ValueError(f"push of {name} was rejected; rerun sync")
+        self.run("update-ref", f"{self.refs}/heads/{name}", sha)

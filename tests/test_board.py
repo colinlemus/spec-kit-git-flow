@@ -350,10 +350,8 @@ class BoardSyncTests(unittest.TestCase):
             return self.history
         if self.reads[-1] == "repos/demo/tools/pulls":
             return [[]]
-        if self.reads[-1].startswith("repos/demo/tools/compare/main..."):
-            return {"ahead_by": 0}
-        self.assertEqual(self.reads[-1], "repos/demo/tools/branches")
-        return [[{"name": "main", "commit": {"sha": "abc"}}]]
+        self.assertTrue(self.reads[-1].startswith("repos/demo/tools/compare/main..."))
+        return {"ahead_by": 0}
 
     def test_inactive_sync_reads_only_first_page_and_history(self):
         for checked, state in (("x", "open"), (" ", "closed")):
@@ -380,10 +378,7 @@ class BoardSyncTests(unittest.TestCase):
         self.assertEqual(len(self.pages), 100)
         self.assertEqual(
             self.writes,
-            [
-                ("PATCH", "repos/demo/tools/issues/1", 100),
-                ("POST", "repos/demo/tools/git/refs", 100),
-            ],
+            [("PATCH", "repos/demo/tools/issues/1", 100)],
         )
 
     def test_inactive_sync_still_validates_first_page(self):

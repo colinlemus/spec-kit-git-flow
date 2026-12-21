@@ -2,17 +2,15 @@
 
 import argparse
 import hashlib
-import io
 import json
 import os
 import re
 import subprocess
-import tarfile
-from contextlib import contextmanager
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from spec_kit_git_flow.catalog import branch, catalog, validate
+from spec_kit_git_flow.config import load, parse
+from spec_kit_git_flow.git import Git
 from spec_kit_git_flow.github.board import Board
 from spec_kit_git_flow.github.client import Client
 from spec_kit_git_flow.github.issues import sync as flow_sync
@@ -43,6 +41,9 @@ the issue for Done only after verification; reopen it if verification fails.
 Run sync after a spec PR merges and after pushing, opening, readying, merging or
 closing task work; it sets every status from GitHub's current state.
 """
+GITHUB = re.compile(
+    r"(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)([\w.-]+/[\w.-]+?)(?:\.git)?"
+)
 RELEASED_GUIDANCE = (
     """## Spec Kit GitHub Flow
 
@@ -143,10 +144,7 @@ def publish(root):
 
 
 def repository(url):
-    match = re.fullmatch(
-        r"(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)([\w.-]+/[\w.-]+?)(?:\.git)?",
-        url,
-    )
+    match = GITHUB.fullmatch(url)
     if not match:
         raise ValueError(
             "Expected a GitHub.com SSH or HTTPS origin without credentials"
@@ -215,43 +213,6 @@ def configure(client, root):
         )
 
 
-def _git(root, *args, timeout=60):
-    result = subprocess.run(
-        ["git", *args],
-        cwd=root,
-        check=False,
-        capture_output=True,
-        timeout=timeout,
-    )
-    if result.returncode:
-        raise ValueError(f"git {args[0]} failed; check the origin remote and main")
-    return result.stdout
-
-
-@contextmanager
-def published(root):
-    """Yield specs, project number and commit from a fresh fetch of origin/main."""
-    _git(
-        root, "fetch", "--quiet", "--no-tags", "origin", "refs/heads/main", timeout=120
-    )
-    sha = _git(root, "rev-parse", "FETCH_HEAD").decode().strip()
-    if not re.fullmatch(r"[0-9a-f]{40}", sha):
-        raise ValueError("Unexpected main commit ID")
-    archive = _git(root, "archive", "--format=tar", sha, "specs")
-    config = subprocess.run(
-        ["git", "show", f"{sha}:{CONFIG}"],
-        cwd=root,
-        check=False,
-        capture_output=True,
-        timeout=60,
-    )
-    number = project_number(config.stdout) if not config.returncode else None
-    with TemporaryDirectory(prefix="speckit-main-") as tmp:
-        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-            tar.extractall(tmp, filter="data")
-        yield Path(tmp) / "specs", number, sha
-
-
 def run_sync(client, specs, number):
     tasks = catalog(specs)
     validate(tasks)
@@ -263,15 +224,50 @@ def run_sync(client, specs, number):
     flow_sync(client, board, tasks)
 
 
-def sync(root, client):
+def missing_branches(tasks, branches):
+    """Return the open tasks whose branch is not on the remote."""
+    return [t for t in tasks if not t.done and branch(t.key) not in branches]
+
+
+def publish_branches(git, tasks, sha):
+    missing = missing_branches(tasks, git.task_branches())
+    for task in missing:
+        git.push_branch(branch(task.key), sha)
+        print(f"{task.key} → {branch(task.key)}", flush=True)
+    print(f"{len(missing)} task branches created at {sha[:12]}")
+
+
+def github_client(url):
+    """Return a client for a GitHub.com remote, or None for any other host."""
+    match = GITHUB.fullmatch(url)
+    if not match:
+        return None
+    client = Client(match[1])
     login = client.login()
     if login.lower() != client.owner.lower():
         raise ValueError(
             f"Only the repository owner ({client.owner}) can sync; signed in as {login}"
         )
-    with published(root) as (specs, number, sha):
-        print(f"Syncing {client.repo} main at {sha[:12]}")
-        run_sync(client, specs, number)
+    return client
+
+
+def sync(root):
+    settings = load(root)
+    git = Git(root, settings.remote, settings.main)
+    client = github_client(git.url())
+    with git.snapshot() as (specs, text, sha):
+        if text is not None:
+            parse(text)
+        tasks = catalog(specs)
+        validate(tasks)
+        number = None
+        if client is not None:
+            config = git.show(sha, CONFIG)
+            number = project_number(config) if config is not None else None
+        print(f"Syncing {settings.remote}/{settings.main} at {sha[:12]}")
+        publish_branches(git, tasks, sha)
+        if client is not None:
+            run_sync(client, specs, number)
 
 
 def main():
@@ -288,6 +284,9 @@ def main():
         if args.command == "publish":
             publish(root)
             return
+        if args.command == "sync":
+            sync(root)
+            return
         if args.command == "setup":
             setup(root)
             if not args.github:
@@ -301,11 +300,7 @@ def main():
         )
         if result.returncode:
             raise ValueError("A GitHub origin is required")
-        client = Client(repository(result.stdout.strip()))
-        if args.command == "sync":
-            sync(root, client)
-        else:
-            configure(client, root)
+        configure(Client(repository(result.stdout.strip())), root)
     except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
         parser.error(str(e))
 
