@@ -14,6 +14,8 @@ from .config import PATH
 SHA = re.compile(r"[0-9a-f]{40}")
 TASK = re.compile(r"task/[0-9]{3,}-[A-Z][0-9]{2,}")
 NOTES = "refs/notes/git-flow"
+VERSION = re.compile(rb"git version ([0-9]+)\.([0-9]+)")
+PUSH = ("push", "--quiet", "--no-follow-tags", "--no-recurse-submodules")
 
 
 def reviewed(note):
@@ -29,16 +31,31 @@ class Git:
         self.remote = remote
         self.main = main
         self.refs = f"refs/git-flow/{remote}"
+        self.checked = False
 
-    def run(self, *args, check=True, timeout=60):
-        result = subprocess.run(
+    def call(self, args, timeout):
+        return subprocess.run(
             ["git", *args],
             cwd=self.root,
             check=False,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=timeout,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
         )
+
+    def require(self):
+        """Refuse Git older than 2.29, which lacks --no-write-fetch-head."""
+        result = self.call(["version"], 10)
+        match = VERSION.match(result.stdout)
+        if result.returncode or not match or tuple(map(int, match.groups())) < (2, 29):
+            raise ValueError("Git 2.29 or newer is required")
+        self.checked = True
+
+    def run(self, *args, check=True, timeout=60):
+        if not self.checked:
+            self.require()
+        result = self.call(args, timeout)
         if check and result.returncode:
             raise ValueError(
                 f"git {args[0]} failed; check the {self.remote} remote and {self.main}"
@@ -52,11 +69,17 @@ class Git:
         return result.stdout.decode().strip()
 
     def fetch(self):
-        """Fetch main, task branches and notes into refs/git-flow/<remote>/."""
+        """Fetch main, task branches and notes into refs/git-flow/<remote>/.
+
+        A shallow clone is deepened, since stages need main's full history.
+        """
         self.url()
-        self.run(
+        depth = self.run("rev-parse", "--is-shallow-repository").stdout.strip()
+        shallow = depth == b"true"
+        result = self.run(
             "fetch",
             "--quiet",
+            *(["--unshallow"] if shallow else []),
             "--no-tags",
             "--prune",
             "--no-write-fetch-head",
@@ -66,13 +89,40 @@ class Git:
             f"+refs/heads/{self.main}:{self.refs}/heads/{self.main}",
             f"+refs/heads/task/*:{self.refs}/heads/task/*",
             f"+refs/notes/git-flow*:{self.refs}/notes/git-flow*",
-            timeout=120,
+            check=False,
+            timeout=600 if shallow else 120,
         )
+        if result.returncode:
+            self.fetch_failed(shallow)
+        if shallow:
+            print("Fetched the full history of this shallow clone")
         name = f"{self.refs}/heads/{self.main}^{{commit}}"
         sha = self.run("rev-parse", "--verify", "--quiet", name).stdout.decode().strip()
         if not SHA.fullmatch(sha):
             raise ValueError(f"Unexpected {self.main} commit ID")
         return sha
+
+    def fetch_failed(self, shallow):
+        """Raise the clearest message for a failed fetch."""
+        result = self.run(
+            "ls-remote",
+            "--quiet",
+            "--exit-code",
+            "--heads",
+            self.remote,
+            f"refs/heads/{self.main}",
+            check=False,
+            timeout=60,
+        )
+        if result.returncode == 2:
+            raise ValueError(
+                f"{self.remote} has no {self.main} branch yet; push it first"
+            )
+        if shallow:
+            raise ValueError("Shallow clone: run git fetch --unshallow")
+        raise ValueError(
+            f"git fetch failed; check the {self.remote} remote and {self.main}"
+        )
 
     def task_branches(self):
         prefix = f"{self.refs}/heads/"
@@ -98,13 +148,24 @@ class Git:
     @contextmanager
     def snapshot(self):
         """Yield specs, git-flow.json text and commit from a fresh fetch of main."""
+        if not hasattr(tarfile, "data_filter"):
+            raise ValueError("Python 3.11.4 or newer is required")
         sha = self.fetch()
+        unsafe = f"Unsafe entry under specs/ on {self.main}"
+        row = self.run("ls-tree", "--full-tree", sha, "--", "specs").stdout.split()
+        if not row:
+            raise ValueError(f"No specs/ on {self.main} yet; merge a spec first")
+        if row[1] != b"tree":
+            raise ValueError(unsafe)
         archive = self.run("archive", "--format=tar", sha, "specs").stdout
         config = self.show(sha, PATH)
         text = None if config is None else config.decode("utf-8")
         with TemporaryDirectory(prefix="git-flow-main-") as tmp:
-            with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-                tar.extractall(tmp, filter="data")
+            try:
+                with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+                    tar.extractall(tmp, filter="data")
+            except tarfile.TarError:
+                raise ValueError(unsafe) from None
             yield Path(tmp) / "specs", text, sha
 
     def push_branch(self, name, sha):
@@ -113,8 +174,7 @@ class Git:
             raise ValueError(f"Refusing to push {name!r}")
         ref = f"refs/heads/{name}"
         result = self.run(
-            "push",
-            "--quiet",
+            *PUSH,
             f"--force-with-lease={ref}:",
             self.remote,
             f"{sha}:{ref}",
@@ -190,8 +250,7 @@ class Git:
             self.run("notes", f"--ref={temp}", "append", "-m", "review", sha)
             head = self.resolve(temp)
             result = self.run(
-                "push",
-                "--quiet",
+                *PUSH,
                 f"--force-with-lease={NOTES}:{base}",
                 self.remote,
                 f"{head}:{NOTES}",
