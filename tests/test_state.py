@@ -3,7 +3,7 @@ import json
 import os
 import subprocess
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -305,7 +305,9 @@ class StatusCommandTests(Repository):
             f"Syncing origin/main at {sha}\n"
             "001:T003 → task/001-T003\n"
             "001:T004 → task/001-T004\n"
-            f"2 task branches created at {sha}\n" + rows,
+            f"2 task branches created at {sha}\n"
+            + rows
+            + "0 merged task branches deleted\n",
         )
 
     def test_configured_names_from_main_are_printed_and_merged(self):
@@ -324,7 +326,10 @@ class StatusCommandTests(Repository):
             "1 Todo, 2 Doing, 0 QA, 1 Done",
         ]
         self.assertEqual(self.stdout(flow.status).splitlines()[1:], expected)
-        self.assertEqual(self.stdout(flow.sync).splitlines()[-4:], expected)
+        self.assertEqual(
+            self.stdout(flow.sync).splitlines()[-5:],
+            expected + ["0 merged task branches deleted"],
+        )
         rows = json.loads(self.stdout(flow.status, as_json=True))
         self.assertEqual(
             [(row["stage"], row["status"]) for row in rows],
@@ -344,8 +349,11 @@ class StatusCommandTests(Repository):
             {"refs/heads/main", "refs/heads/task/001-T003", "refs/heads/task/001-T004"},
         )
         self.assertEqual(
-            self.printed()[-1],
-            "2 Backlog, 0 In Progress, 0 Code Review, 1 QA, 1 Shipped",
+            self.printed()[-2:],
+            [
+                "2 Backlog, 0 In Progress, 0 Code Review, 1 QA, 1 Shipped",
+                "0 merged task branches deleted",
+            ],
         )
         self.assertIn("001:T001  QA           task/001-T001", self.printed())
 
@@ -383,7 +391,8 @@ class StatusCommandTests(Repository):
         self.assertEqual(
             lines[created + 1], "001:T001  Backlog            task/001-T001"
         )
-        self.assertTrue(lines[-1].endswith("1 Done"))
+        self.assertTrue(lines[-2].endswith("1 Done"))
+        self.assertEqual(lines[-1], "0 merged task branches deleted")
 
     def test_task_checked_on_its_branch_is_warned_and_keeps_its_stage(self):
         self.checked_work("task/001-T001", TASKS.replace("[ ] T001", "[X] T001"))
@@ -675,6 +684,241 @@ class CreationRecordTests(Repository):
         self.assertEqual(self.remote_branches(), {"refs/heads/main"})
 
 
+class MergedBranchTests(Repository):
+    """Sync deletes a task branch once its work is on main and the stage holds."""
+
+    def streams(self, command, *args):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (
+            patch("builtins.print", PRINT),
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
+        ):
+            command(self.root, *args)
+        return stdout.getvalue(), stderr.getvalue()
+
+    def private(self, name):
+        return git(self.root, "for-each-ref", f"refs/git-flow/origin/heads/{name}")
+
+    def deletes(self, commands):
+        return [c for c in commands if c[-1].startswith(":refs/heads/")]
+
+    def test_done_branch_whose_work_is_on_main_is_deleted(self):
+        tip = self.work("task/001-T002")
+        self.merge(tip)
+        pushes = self.pushes()
+        out, err = self.streams(flow.sync)
+        self.assertNotIn("refs/heads/task/001-T002", self.remote_branches())
+        self.assertIn("001:T002 → task/001-T002 deleted (merged)\n", out)
+        self.assertIn("1 merged task branches deleted\n", out)
+        self.assertEqual(err, "")
+        self.assertEqual(self.private("task/001-T002"), "")
+        self.assertEqual(self.status_of("001:T002"), "Done")
+        (command,) = self.deletes(pushes())
+        ref = "refs/heads/task/001-T002"
+        self.assertEqual(command[-2:], ["origin", f":{ref}"])
+        self.assertIn(f"--force-with-lease={ref}:{tip}", command)
+        self.assertIn("--no-follow-tags", command)
+        self.assertIn("--no-recurse-submodules", command)
+        self.assertFalse({"--force", "-f", "--mirror", "--delete"} & set(command))
+        self.assertFalse(any(arg.startswith("+") for arg in command))
+
+    def test_done_branch_at_a_main_commit_is_deleted(self):
+        self.work("task/001-T002", count=0)
+        flow.sync(self.root)
+        self.assertNotIn("refs/heads/task/001-T002", self.remote_branches())
+
+    def test_ready_branch_named_by_its_merge_is_deleted_and_stays_ready(self):
+        for subject in (
+            "Merge branch 'task/001-T001'",
+            "Merge branch 'task/001-T001' into 'main'",
+            "Merge pull request #7 from owner/task/001-T001",
+        ):
+            with self.subTest(subject=subject):
+                self.merge(self.work("task/001-T001"), subject)
+                self.assertEqual(self.status_of(), "Ready for Testing")
+                out, _ = self.streams(flow.sync)
+                self.assertIn("001:T001 → task/001-T001 deleted (merged)\n", out)
+                self.assertNotIn("refs/heads/task/001-T001", self.remote_branches())
+                self.assertEqual(self.private("task/001-T001"), "")
+                self.assertEqual(self.status_of(), "Ready for Testing")
+
+    def test_branches_with_work_not_on_main_are_kept(self):
+        self.work("task/001-T001")
+        self.work("task/001-T002")
+        tip = self.work("task/001-T003")
+        self.merge(tip, "Merge branch 'task/001-T003'")
+        reopened = self.work("task/001-T003", start=tip)
+        flow.sync(self.root)
+        branches = self.remote_branches()
+        for name in ("task/001-T001", "task/001-T002", "task/001-T003"):
+            self.assertIn(f"refs/heads/{name}", branches)
+        self.assertEqual(git(self.origin, "rev-parse", "task/001-T003"), reopened)
+        self.assertEqual(self.status_of("001:T003"), "In Progress")
+        self.assertIn("0 merged task branches deleted", self.printed())
+
+    def test_squash_merged_branch_is_kept_until_checked(self):
+        self.work("task/001-T001")
+        self.advance(self.commit([self.main], "Squash task/001-T001"))
+        flow.sync(self.root)
+        self.assertIn("refs/heads/task/001-T001", self.remote_branches())
+        self.assertEqual(self.status_of(), "In Progress")
+
+    def test_backlog_branches_are_kept(self):
+        self.work("task/001-T001", count=0)
+        flow.sync(self.root)
+        self.advance(self.commit([self.main], "Unrelated"))
+        flow.sync(self.root)
+        self.assertEqual(
+            self.remote_branches(),
+            {"refs/heads/main"} | {f"refs/heads/task/001-T00{n}" for n in "134"},
+        )
+        self.assertEqual(self.open_statuses(), ["Backlog"] * 3)
+        self.assertNotIn("deleted (merged)", "\n".join(self.printed()))
+
+    def open_statuses(self):
+        return [self.statuses()[key] for key in ("001:T001", "001:T003", "001:T004")]
+
+    def test_ready_branch_whose_merge_does_not_name_it_is_kept(self):
+        self.merge(self.work("task/001-T001"), "Release the search feature")
+        flow.sync(self.root)
+        self.assertIn("refs/heads/task/001-T001", self.remote_branches())
+        self.assertEqual(self.status_of(), "Ready for Testing")
+        self.assertIn("0 merged task branches deleted", self.printed())
+
+    def test_deleted_branches_are_never_recreated(self):
+        self.merge(self.work("task/001-T001"), "Merge branch 'task/001-T001'")
+        self.merge(self.work("task/001-T002"))
+        flow.sync(self.root)
+        expected = {"refs/heads/main"} | {f"refs/heads/task/001-T00{n}" for n in "34"}
+        self.assertEqual(self.remote_branches(), expected)
+        pushes = self.pushes()
+        out, _ = self.streams(flow.sync)
+        self.assertEqual(pushes(), [])
+        self.assertEqual(self.remote_branches(), expected)
+        self.assertIn("0 task branches created", out)
+        self.assertIn("0 merged task branches deleted", out)
+        self.assertEqual(self.status_of(), "Ready for Testing")
+        self.assertEqual(self.status_of("001:T002"), "Done")
+
+    def test_sync_deletes_after_status_and_before_the_host(self):
+        self.merge(self.work("task/001-T001"), "Merge branch 'task/001-T001'")
+        seen = []
+
+        def host(*args, **kwargs):
+            seen.append(self.remote_branches())
+            self.assertEqual(kwargs["stages"]["001:T001"], "ready")
+
+        with (
+            patch("git_flow.github_project", return_value=3),
+            patch("git_flow.github_client"),
+            patch("git_flow.Board"),
+            patch("git_flow.issues", return_value={}),
+            patch("git_flow.flow_sync", side_effect=host),
+        ):
+            out, _ = self.streams(flow.sync)
+        self.assertEqual(len(seen), 1)
+        self.assertNotIn("refs/heads/task/001-T001", seen[0])
+        lines = out.splitlines()
+        created = lines.index(f"2 task branches created at {self.main[:12]}")
+        deleted = lines.index("001:T001 → task/001-T001 deleted (merged)")
+        summary = lines.index(
+            "2 Backlog, 0 In Progress, 0 Code Review, 1 Ready for Testing, 1 Done"
+        )
+        self.assertLess(created, summary)
+        self.assertLess(summary, deleted)
+        self.assertEqual(lines[-1], "1 merged task branches deleted")
+
+    def test_branch_pushed_after_the_fetch_is_kept_with_a_warning(self):
+        tip = self.work("task/001-T001")
+        self.merge(tip, "Merge branch 'task/001-T001'")
+        self.merge(self.work("task/001-T002"))
+        other = clone(self.base, self.origin, "other")
+        fetch = Git.fetch
+
+        def race(repo):
+            sha = fetch(repo)
+            git(other, "fetch", "--quiet", "origin", "task/001-T001")
+            git(other, "checkout", "--quiet", "FETCH_HEAD")
+            git(other, "commit", "--quiet", "--allow-empty", "-m", "more")
+            git(other, "push", "--quiet", "origin", "HEAD:refs/heads/task/001-T001")
+            return sha
+
+        pushes = self.pushes()
+        with patch.object(Git, "fetch", race):
+            out, err = self.streams(flow.sync)
+        newer = git(other, "rev-parse", "HEAD")
+        self.assertEqual(git(self.origin, "rev-parse", "task/001-T001"), newer)
+        self.assertNotIn("refs/heads/task/001-T002", self.remote_branches())
+        self.assertEqual(len(self.deletes(pushes())), 2)
+        self.assertEqual(
+            err,
+            "warning: could not delete task/001-T001; it changed on origin or "
+            "was refused. The next sync tries again.\n",
+        )
+        self.assertNotIn("task/001-T001 deleted", out)
+        self.assertIn("001:T002 → task/001-T002 deleted (merged)", out)
+        self.assertTrue(out.endswith("1 merged task branches deleted\n"))
+        self.assertNotEqual(self.private("task/001-T001"), "")
+        self.assertEqual(self.status_of(), "In Progress")
+        flow.sync(self.root)
+        self.assertEqual(git(self.origin, "rev-parse", "task/001-T001"), newer)
+
+    def test_refused_delete_prints_no_remote_url_or_git_errors(self):
+        secret = self.base / "user-secret-token.git"
+        os.symlink(self.origin, secret)
+        git(self.root, "remote", "set-url", "origin", str(secret))
+        hook = self.origin / "hooks/pre-receive"
+        hook.write_text(
+            "#!/bin/sh\n"
+            "while read old new ref; do\n"
+            '  case "$new" in 0000000000000000000000000000000000000000)\n'
+            "    echo hook-noise >&2; exit 1;;\n"
+            "  esac\n"
+            "done\n"
+        )
+        hook.chmod(0o755)
+        self.merge(self.work("task/001-T001"), "Merge branch 'task/001-T001'")
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (
+            patch("builtins.print", PRINT),
+            patch("git_flow.Path.cwd", return_value=self.root),
+            patch("sys.argv", ["git_flow.py", "sync"]),
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
+        ):
+            flow.main()
+        output = stdout.getvalue() + stderr.getvalue()
+        self.assertIn("warning: could not delete task/001-T001", stderr.getvalue())
+        self.assertIn("0 merged task branches deleted", stdout.getvalue())
+        self.assertIn("refs/heads/task/001-T001", self.remote_branches())
+        for text in ("secret", "hook-noise", str(self.base), "remote:"):
+            self.assertNotIn(text, output)
+
+    def test_only_remote_task_branches_and_their_private_copies_go(self):
+        tip = self.work("task/001-T001")
+        self.merge(tip, "Merge branch 'task/001-T001'")
+        git(self.root, "branch", "task/001-T001", tip)
+        git(self.root, "push", "--quiet", "origin", f"{tip}:refs/heads/feature")
+        self.remote_note(tip, "ci: ok")
+        flow.sync(self.root)
+        self.assertNotIn("refs/heads/task/001-T001", self.remote_branches())
+        self.assertIn("refs/heads/feature", self.remote_branches())
+        self.assertEqual(git(self.root, "rev-parse", "refs/heads/task/001-T001"), tip)
+        self.assertEqual(self.remote_note_text(tip), "ci: ok")
+
+    def test_status_deletes_nothing(self):
+        self.merge(self.work("task/001-T001"), "Merge branch 'task/001-T001'")
+        self.merge(self.work("task/001-T002"))
+        remote = git(self.origin, "for-each-ref")
+        pushes = self.pushes()
+        flow.status(self.root)
+        flow.status(self.root, as_json=True)
+        self.assertEqual(pushes(), [])
+        self.assertEqual(git(self.origin, "for-each-ref"), remote)
+        self.assertNotEqual(self.private("task/001-T001"), "")
+
+
 class GuidanceTests(unittest.TestCase):
     def test_guidance_says_done_is_final_and_names_the_review_command(self):
         text = " ".join(flow.GUIDANCE.split())
@@ -683,7 +927,13 @@ class GuidanceTests(unittest.TestCase):
             "through review",
             text,
         )
-        self.assertIn("new commits on the task branch reopen a merged task", text)
+        self.assertIn(
+            "Merge with a merge commit for Ready for Testing; sync then deletes "
+            "the merged task branch, and pushing new commits to it again reopens "
+            "the task.",
+            text,
+        )
+        self.assertNotIn("new commits on the task branch reopen", text)
         self.assertNotIn("To reopen, push new commits", text)
         self.assertIn("`/speckit.git-flow.review KEY`", text)
         self.assertIn(
@@ -710,7 +960,7 @@ class GuidanceTests(unittest.TestCase):
         self.upgrade(old)
 
     def test_setup_upgrades_the_1_2_guidance_in_place(self):
-        old = flow.RELEASED_GUIDANCE[-1]
+        old = flow.RELEASED_GUIDANCE[3]
         text = " ".join(old.split())
         self.assertIn(
             "open a non-draft PR with Refs #number when the GitHub host is configured",
@@ -721,6 +971,17 @@ class GuidanceTests(unittest.TestCase):
             "through review. Run sync",
             text,
         )
+        self.upgrade(old)
+
+    def test_setup_upgrades_the_1_3_guidance_in_place(self):
+        old = flow.RELEASED_GUIDANCE[-1]
+        text = " ".join(old.split())
+        self.assertIn(
+            "Merge with a merge commit for Ready for Testing; new commits on the "
+            "task branch reopen a merged task.",
+            text,
+        )
+        self.assertIn("open a non-draft GitHub PR or GitLab MR", text)
         self.upgrade(old)
 
     def upgrade(self, old):

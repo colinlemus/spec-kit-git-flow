@@ -487,6 +487,41 @@ class GitTests(Repository):
             repo.push_branch("task/001-T001", "HEAD")
         self.assertEqual(self.remote_branches(), {})
 
+    def test_delete_refuses_names_outside_task_branches(self):
+        flow.sync(self.root)
+        before = self.remote_branches()
+        repo = Git(self.root)
+        pushes = self.pushes()
+        for name in (
+            "main",
+            "task/../main",
+            "task/x",
+            "-f",
+            "refs/heads/task/001-T001",
+        ):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                repo.delete_branch(name, self.main)
+        for tip in ("HEAD", "", self.main[:12], f"{self.main}:"):
+            with self.subTest(tip=tip), self.assertRaises(ValueError):
+                repo.delete_branch("task/001-T001", tip)
+        self.assertEqual(pushes(), [])
+        self.assertEqual(self.remote_branches(), before)
+
+    def test_delete_is_leased_to_the_fetched_tip(self):
+        flow.sync(self.root)
+        repo = Git(self.root)
+        repo.fetch()
+        git(self.root, "commit", "--quiet", "--allow-empty", "-m", "theirs")
+        git(self.root, "push", "--quiet", "origin", "HEAD:refs/heads/task/001-T003")
+        theirs = git(self.root, "rev-parse", "HEAD")
+        private = "refs/git-flow/origin/heads/task/"
+        self.assertFalse(repo.delete_branch("task/001-T003", self.main))
+        self.assertEqual(self.remote_branches()["task/001-T003"], theirs)
+        self.assertIn("task/001-T003", git(self.root, "for-each-ref", private))
+        self.assertTrue(repo.delete_branch("task/001-T001", self.main))
+        self.assertEqual(self.remote_branches(), {"task/001-T003": theirs})
+        self.assertNotIn("task/001-T001", git(self.root, "for-each-ref", private))
+
 
 class ConfigTests(unittest.TestCase):
     def test_defaults_and_valid_values(self):

@@ -31,7 +31,7 @@ provides:
       description: Validate the active checklist and prepare its publication PR or MR.
     - name: speckit.git-flow.sync
       file: commands/sync.md
-      description: Create missing task branches from reviewed main, report every task's status and update the configured host.
+      description: Create missing task branches from reviewed main, report every task's status, delete merged task branches and update the configured host.
     - name: speckit.git-flow.status
       file: commands/status.md
       description: Report every open task's status and blockers from Git, read-only.

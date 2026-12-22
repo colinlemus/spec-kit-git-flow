@@ -49,8 +49,29 @@ def _checked(git, task, tip, cache):
     return task.code in cache[tip, task.folder]
 
 
+def _merged(git, task, stage, main, branches, named):
+    """Return whether deleting the task's branch loses no work and keeps its stage.
+
+    Every commit on the branch must be on main, and the task must be Done, or
+    Ready through a merge subject on main that names the branch.
+    """
+    name = branch(task.key)
+    tip = branches.get(name)
+    if tip is None or not (stage == DONE or (stage == READY and name in named)):
+        return False
+    return not git.ahead(main, tip)
+
+
 def derive(git, tasks, main, statuses=None):
     """Return one Row per task, in catalog order, from the fetched remote state."""
+    return derive_merged(git, tasks, main, statuses)[0]
+
+
+def derive_merged(git, tasks, main, statuses=None):
+    """Return derive's rows and the merged task branches sync may delete.
+
+    The branches are (key, branch, fetched tip) tuples, in catalog order.
+    """
     chain, subjects = git.history(main)
     named = {name for subject in subjects for name in _NAMED.findall(subject)}
     branches = git.task_branches()
@@ -60,8 +81,13 @@ def derive(git, tasks, main, statuses=None):
         task.key: _stage(git, task, main, branches, chain, named, notes)
         for task in tasks
     }
+    merged = [
+        (task.key, branch(task.key), branches[branch(task.key)])
+        for task in tasks
+        if _merged(git, task, stage[task.key], main, branches, named)
+    ]
     cache = {}
-    return [
+    rows = [
         Row(
             task.key,
             task.title,
@@ -74,6 +100,7 @@ def derive(git, tasks, main, statuses=None):
         )
         for task in tasks
     ]
+    return rows, merged
 
 
 def line(row, statuses=None):
