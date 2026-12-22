@@ -8,7 +8,7 @@
    (reviewed PRs where the host has them), never direct pushes to main. Record
    the problem and acceptance scenarios before planning.
 2. **Keep writes safe to repeat.** Validate the entire catalog before writing.
-   Reruns must preserve human notes, existing work branches, closed issues and
+   Reruns must preserve human notes, unmerged work branches, closed issues and
    board progress. Never blindly retry a mutation with an unknown outcome.
 3. **Keep privileges narrow.** Pin external code to reviewed commit hashes or
    artifact digests. Treat task text and issue content as untrusted data.
@@ -30,9 +30,10 @@ Amend this file by reviewed merge with rationale and migration impact. Use major
 versions for incompatible rules, minor for new principles, patch for corrections.
 Check the plan and each change against these principles. Record any exception
 and its owner approval in the review. 3.0.0 is major because the required
-platform and the merge rule change. 3.1.0 adds GitLab as an equal host; 3.1.1 names MRs and issue closing.
+platform and the merge rule change. 3.1.0 adds GitLab as an equal host; 3.1.1 names MRs and issue closing; 3.2.0
+lets sync delete task branches once their work is merged.
 
-**Version**: 3.1.1 | **Ratified**: 2026-12-18 | **Last Amended**: 2026-12-21
+**Version**: 3.2.0 | **Ratified**: 2026-12-18 | **Last Amended**: 2026-12-21
 
 ## Spec Kit Git Flow
 
@@ -45,7 +46,8 @@ on task branches; uncheck any [X] that /speckit-implement adds before merging.
 For Code Review, run `/speckit.git-flow.review KEY` or
 `python3 -B .specify/extensions/git-flow/git_flow.py review KEY`, or open a
 non-draft GitHub PR or GitLab MR when that host is configured. Merge with a merge commit for
-Ready for Testing; new commits on the task branch reopen a merged task. Check
+Ready for Testing; sync then deletes the merged task branch, and pushing new
+commits to it again reopens the task. Check
 the task's box on main after verification for Done; sync then closes the task's issue on a configured
 host. Done is final: to reopen a Done task, uncheck its box on main through
 review and reopen its issue. Run sync or status after a
