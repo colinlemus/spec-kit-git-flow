@@ -1,4 +1,4 @@
-"""Host-neutral Git access: fetch reviewed main and create task branches."""
+"""Host-neutral Git access: fetch reviewed main and create or delete task branches."""
 
 import io
 import os
@@ -185,6 +185,28 @@ class Git:
         if result.returncode:
             raise ValueError(f"push of {name} was rejected; rerun sync")
         self.run("update-ref", f"{self.refs}/heads/{name}", sha)
+
+    def delete_branch(self, name, sha):
+        """Delete a task branch on the remote, leased to its fetched tip.
+
+        Returns False, without retrying, when the remote refuses: the branch
+        moved after the fetch, or a hook or protection kept it.
+        """
+        if not TASK.fullmatch(name) or not SHA.fullmatch(sha):
+            raise ValueError(f"Refusing to delete {name!r}")
+        ref = f"refs/heads/{name}"
+        result = self.run(
+            *PUSH,
+            f"--force-with-lease={ref}:{sha}",
+            self.remote,
+            f":{ref}",
+            check=False,
+            timeout=120,
+        )
+        if result.returncode:
+            return False
+        self.run("update-ref", "-d", f"{self.refs}/heads/{name}")
+        return True
 
     def resolve(self, ref):
         """Return the commit a ref names, or None when it is absent."""

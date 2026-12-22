@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import unicodedata
 from contextlib import contextmanager
 from dataclasses import asdict
@@ -24,7 +25,7 @@ from spec_kit_git_flow.gitlab import board as gitlab_board
 from spec_kit_git_flow.gitlab.board import Board as GitLabBoard
 from spec_kit_git_flow.gitlab.issues import GitLabHost
 from spec_kit_git_flow.stages import DEFAULTS, DONE, READY, REVIEW
-from spec_kit_git_flow.state import derive, line, summary, warning
+from spec_kit_git_flow.state import derive, derive_merged, line, summary, warning
 from spec_kit_git_flow.workflow import describe, map_statuses
 
 # Digests of every workflow earlier releases installed. Setup removes only these.
@@ -51,12 +52,12 @@ branches; uncheck any [X] that /speckit-implement adds before merging. For Code
 Review, run `/speckit.git-flow.review KEY` or
 `python3 -B .specify/extensions/git-flow/git_flow.py review KEY`, or open a
 non-draft GitHub PR or GitLab MR with Refs #number when that host is
-configured. Merge with a merge commit for Ready for Testing; new commits on the
-task branch reopen a merged task. Check the task's box on main after
-verification for Done; sync then closes the task's issue on a configured host.
-Done is final: to reopen a Done task, uncheck its box on main through review
-and reopen its issue on a host. Run sync after a spec merges and after task
-work; run status any time.
+configured. Merge with a merge commit for Ready for Testing; sync then deletes
+the merged task branch, and pushing new commits to it again reopens the task.
+Check the task's box on main after verification for Done; sync then closes the
+task's issue on a configured host. Done is final: to reopen a Done task,
+uncheck its box on main through review and reopen its issue on a host. Run
+sync after a spec merges and after task work; run status any time.
 """
 KEY = re.compile(r"[0-9]{3,}:[A-Z][0-9]{2,}")
 GITHUB = re.compile(
@@ -112,6 +113,24 @@ merge commit for Ready for Testing; new commits on the task branch reopen a
 merged task. Check the task's box on main after verification for Done. Done is
 final: to reopen a Done task, uncheck its box on main through review. Run sync
 after a spec merges and after task work; run status any time.
+""",
+    """## Spec Kit Git Flow
+
+Publish the reviewed spec.md and tasks.md together by PR, MR or merge to main.
+Keep task IDs stable within a spec. Name explicit blockers as "depends on T001"
+or "depends on 002:T001". Sync on reviewed main owns task branch creation; do
+not run a second task importer. Use one task branch per open task
+(task/001-T001). Push work for In Progress. Do not check task boxes on task
+branches; uncheck any [X] that /speckit-implement adds before merging. For Code
+Review, run `/speckit.git-flow.review KEY` or
+`python3 -B .specify/extensions/git-flow/git_flow.py review KEY`, or open a
+non-draft GitHub PR or GitLab MR with Refs #number when that host is
+configured. Merge with a merge commit for Ready for Testing; new commits on the
+task branch reopen a merged task. Check the task's box on main after
+verification for Done; sync then closes the task's issue on a configured host.
+Done is final: to reopen a Done task, uncheck its box on main through review
+and reopen its issue on a host. Run sync after a spec merges and after task
+work; run status any time.
 """,
 )
 HEADINGS = ("## Spec Kit GitHub Flow", "## Spec Kit Git Flow")
@@ -488,6 +507,23 @@ def publish_branches(git, tasks, sha, exclude=()):
     print(f"{len(missing)} task branches created at {sha[:12]}")
 
 
+def delete_merged(git, merged):
+    """Delete each merged task branch under a lease; warn about refused ones."""
+    deleted = 0
+    for key, name, tip in merged:
+        if git.delete_branch(name, tip):
+            deleted += 1
+            print(f"{key} → {name} deleted (merged)", flush=True)
+        else:
+            print(
+                f"warning: could not delete {name}; it changed on {git.remote} "
+                "or was refused. The next sync tries again.",
+                file=sys.stderr,
+                flush=True,
+            )
+    print(f"{deleted} merged task branches deleted")
+
+
 def github_client(url):
     """Return the owner's client for the GitHub.com remote."""
     client = Client(repository(url))
@@ -543,10 +579,11 @@ def sync(root):
                 known = issues(client)
         closed = {k for k, issue in (known or {}).items() if issue["state"] == "closed"}
         print(f"Syncing {settings.remote}/{settings.main} at {sha[:12]}")
-        rows = derive(git, tasks, sha, statuses)
+        rows, branches = derive_merged(git, tasks, sha, statuses)
         merged = {row.key for row in rows if row.stage == READY}
         publish_branches(git, tasks, sha, closed | merged)
         print_status(rows, statuses)
+        delete_merged(git, branches)
         stages = {row.key: row.stage for row in rows}
         if host is not None:
             tracker.sync(host, board, tasks, statuses, stages, known=known)
@@ -662,7 +699,9 @@ def parser():
         "publish", help="preview the active feature's tasks and branches offline"
     )
     commands.add_parser(
-        "sync", help="create missing task branches from main and update the host"
+        "sync",
+        help="create missing task branches from main, delete merged ones and "
+        "update the host",
     )
     commands.add_parser(
         "status", help="report each open task's status from the remote"

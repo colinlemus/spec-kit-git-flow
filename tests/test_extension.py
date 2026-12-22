@@ -356,7 +356,7 @@ class ExtensionTests(unittest.TestCase):
         self.assertEqual(self.rules.read_text(), "# Existing constitution\n")
 
     def test_every_released_guidance_block_is_replaced(self):
-        self.assertEqual(len(flow.RELEASED_GUIDANCE), 4)
+        self.assertEqual(len(flow.RELEASED_GUIDANCE), 5)
         for old in flow.RELEASED_GUIDANCE:
             self.assertTrue(old.startswith(tuple(h + "\n" for h in flow.HEADINGS)))
             self.agents.write_text("# Other instructions\n\n" + old + "\n## Later\n")
@@ -897,7 +897,10 @@ class SyncTests(unittest.TestCase):
             self.client, 4, lifecycle=True, statuses=expected
         )
         self.assertEqual(self.flow_sync.call_args.kwargs["statuses"], expected)
-        self.assertIn("0 In Review, 0 QA", str(self.output.call_args_list[-1]))
+        self.assertIn("0 In Review, 0 QA", str(self.output.call_args_list[-2]))
+        self.assertIn(
+            "0 merged task branches deleted", str(self.output.call_args_list[-1])
+        )
 
     def test_only_the_owner_can_sync(self):
         self.client.login.return_value = "collaborator"
