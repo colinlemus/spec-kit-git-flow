@@ -18,7 +18,7 @@ from spec_kit_git_flow.config import PATH, Config, load, parse
 from spec_kit_git_flow.git import Git
 from spec_kit_git_flow.github.board import Board, status_options
 from spec_kit_git_flow.github.client import Client
-from spec_kit_git_flow.github.issues import issues
+from spec_kit_git_flow.github.issues import GitHubHost, issues
 from spec_kit_git_flow.github.issues import sync as flow_sync
 from spec_kit_git_flow.github.setup_board import setup_board
 from spec_kit_git_flow.gitlab import board as gitlab_board
@@ -26,6 +26,7 @@ from spec_kit_git_flow.gitlab.board import Board as GitLabBoard
 from spec_kit_git_flow.gitlab.issues import GitLabHost
 from spec_kit_git_flow.stages import DEFAULTS, DONE, READY, REVIEW
 from spec_kit_git_flow.state import derive, derive_merged, line, summary, warning
+from spec_kit_git_flow.tasks import parse as parse_tasks
 from spec_kit_git_flow.workflow import describe, map_statuses
 
 # Digests of every workflow earlier releases installed. Setup removes only these.
@@ -41,7 +42,7 @@ RELEASED_WORKFLOWS = {
 WORKFLOW = ".github/workflows/speckit.yml"
 LEGACY = ".specify/github-flow.json"
 VARIABLE = "SPECKIT_PROJECT_NUMBER"
-GUIDANCE = """## Spec Kit Git Flow
+GUIDANCE_14 = """## Spec Kit Git Flow
 
 Publish the reviewed spec.md and tasks.md together by PR, MR or merge to main.
 Keep task IDs stable within a spec. Name explicit blockers as "depends on T001"
@@ -59,6 +60,11 @@ task's issue on a configured host. Done is final: to reopen a Done task,
 uncheck its box on main through review and reopen its issue on a host. Run
 sync after a spec merges and after task work; run status any time.
 """
+GUIDANCE = GUIDANCE_14 + (
+    'With "auto_review": true on reviewed main and a configured host, review '
+    "opens or reuses the task PR or MR before marking review. The after_implement "
+    "hook requests it only for one verified, authorized, clean and pushed task.\n"
+)
 KEY = re.compile(r"[0-9]{3,}:[A-Z][0-9]{2,}")
 GITHUB = re.compile(
     r"(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)([\w.-]+/[\w.-]+?)(?:\.git)?"
@@ -132,6 +138,7 @@ Done is final: to reopen a Done task, uncheck its box on main through review
 and reopen its issue on a host. Run sync after a spec merges and after task
 work; run status any time.
 """,
+    GUIDANCE_14,
 )
 HEADINGS = ("## Spec Kit GitHub Flow", "## Spec Kit Git Flow")
 SHOWN = 40
@@ -556,14 +563,28 @@ def gitlab_host(url):
     return client
 
 
+def _catalog(specs, reviewed):
+    tasks = catalog(specs)
+    validate(tasks)
+    if reviewed.legacy_actions_issues.keys() - {task.key for task in tasks}:
+        raise ValueError("Unknown task in legacy_actions_issues on reviewed main")
+    return tasks
+
+
+def _github(git, reviewed):
+    client = github_client(git.url())
+    if reviewed.legacy_actions_issues:
+        client.legacy_actions_issues = reviewed.legacy_actions_issues
+    return client
+
+
 def sync(root):
     settings = load(root)
     git = Git(root, settings.remote, settings.main)
     with git.snapshot() as (specs, text, sha):
         reviewed = parse(text) if text is not None else Config()
         number, statuses = reviewed.github, reviewed.statuses
-        tasks = catalog(specs)
-        validate(tasks)
+        tasks = _catalog(specs, reviewed)
         client = board = known = host = None
         if reviewed.gitlab is not None:
             client = gitlab_host(git.url())
@@ -574,7 +595,7 @@ def sync(root):
         else:
             number = github_project(git, sha, number)
             if number is not None:
-                client = github_client(git.url())
+                client = _github(git, reviewed)
                 board = Board(client, number, lifecycle=True, statuses=statuses)
                 known = issues(client)
         closed = {k for k, issue in (known or {}).items() if issue["state"] == "closed"}
@@ -616,13 +637,13 @@ def fetched(root):
     git = Git(root, settings.remote, settings.main)
     with git.snapshot() as (specs, text, sha):
         reviewed = parse(text) if text is not None else Config()
-        tasks = catalog(specs)
-        validate(tasks)
-        yield git, tasks, sha, reviewed.statuses
+        tasks = _catalog(specs, reviewed)
+        yield git, tasks, sha, reviewed
 
 
 def status(root, as_json=False):
-    with fetched(root) as (git, tasks, sha, statuses):
+    with fetched(root) as (git, tasks, sha, reviewed):
+        statuses = reviewed.statuses
         rows = derive(git, tasks, sha, statuses)
     if as_json:
         print(json.dumps([asdict(row) for row in rows], indent=2))
@@ -649,14 +670,47 @@ def _reviewable(git, tasks, sha, key):
             f"{name} has no commits that are not on {git.main}; "
             "push your task branch first"
         )
-    return tip
+    return task, tip
 
 
-def review(root, key):
+def _host_review(git, tasks, task, tip, reviewed, implemented):
+    ref = branch(task.key)
+    if implemented:
+        git.require_implemented(ref, tip)
+    done = {t.key for t in tasks if t.done}
+    pending = [k for k in task.dependencies if k not in done]
+    if pending:
+        raise ValueError(f"{task.key} is blocked by {', '.join(pending)}")
+    data = git.show(tip, f"specs/{task.folder}/tasks.md")
+    if not data:
+        raise ValueError(f"Missing task checklist on {ref}")
+    entries = parse_tasks(task.folder, data.decode("utf-8"))
+    if not any(t.key == task.key and not t.done for t in entries):
+        raise ValueError(f"{task.key} missing or checked on {ref}")
+    if reviewed.github is not None:
+        host = GitHubHost(_github(git, reviewed), git.main)
+    else:
+        host = GitLabHost(gitlab_host(git.url()), git.main)
+    git.require_current_tip(ref, tip)
+    number = tracker.ensure_review(host, task, tip)
+    git.require_current_tip(ref, tip)
+    print(f"{task.key} → review #{number}")
+
+
+def review(root, key, implemented=False):
     if not KEY.fullmatch(key):
         raise ValueError("Expected a task key like 001:T001")
-    with fetched(root) as (git, tasks, sha, statuses):
-        tip = _reviewable(git, tasks, sha, key)
+    with fetched(root) as (git, tasks, sha, reviewed):
+        hosted = reviewed.auto_review and (
+            reviewed.github is not None or reviewed.gitlab is not None
+        )
+        if implemented and not hosted:
+            print("Automatic hosted review is not enabled on reviewed main")
+            return
+        task, tip = _reviewable(git, tasks, sha, key)
+        if hosted:
+            _host_review(git, tasks, task, tip, reviewed, implemented)
+        statuses = reviewed.statuses
         if git.add_review(tip):
             print(f"{key} → {statuses[REVIEW]} at {tip[:12]}")
         else:
@@ -706,9 +760,14 @@ def parser():
     commands.add_parser(
         "status", help="report each open task's status from the remote"
     ).add_argument("--json", action="store_true", help="print every task as JSON")
-    commands.add_parser(
-        "review", help="mark a pushed task branch's tip for Code Review"
-    ).add_argument("key", help="task key such as 001:T001")
+    request = commands.add_parser(
+        "review", help="request Code Review for a pushed task tip"
+    )
+    request.add_argument("key", help="task key such as 001:T001")
+    request.add_argument(
+        "--implemented", action="store_true",
+        help="after implementation, require hosted opt-in and a clean matching checkout",
+    )
     return parser
 
 
@@ -733,7 +792,7 @@ def main():
             status(root, as_json=args.json)
             return
         if args.command == "review":
-            review(root, args.key)
+            review(root, args.key, implemented=args.implemented)
             return
         client = None
         if args.github:

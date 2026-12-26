@@ -13,7 +13,16 @@ _REMOTE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 _HIDDEN = {"Cc", "Cf", "Cs", "Zl", "Zp"}
 _LENGTH = 50
-_KEYS = {"remote", "main", "github", "gitlab", "statuses"}
+_TASK_KEY = re.compile(r"[0-9]{3,}:(?:T[0-9]{3,}|[DERA][0-9]{2,}|L[0-9]{9})")
+_KEYS = {
+    "remote",
+    "main",
+    "github",
+    "gitlab",
+    "statuses",
+    "auto_review",
+    "legacy_actions_issues",
+}
 
 
 @dataclass(frozen=True)
@@ -23,6 +32,8 @@ class Config:
     github: int | None = None
     statuses: dict = field(default_factory=lambda: dict(DEFAULTS))
     gitlab: int | None = None
+    auto_review: bool = False
+    legacy_actions_issues: dict[str, int] = field(default_factory=dict)
 
 
 class _DuplicateKey(ValueError):
@@ -73,6 +84,31 @@ def _number(value, host, key):
     return number
 
 
+def _legacy_actions_issues(data, github):
+    if "legacy_actions_issues" not in data:
+        return {}
+    if github is None:
+        raise ValueError(f"legacy_actions_issues requires github in {PATH}")
+    issues = data["legacy_actions_issues"]
+    if not isinstance(issues, dict):
+        raise ValueError(f"Expected an object for legacy_actions_issues in {PATH}")
+    seen = set()
+    for key, number in issues.items():
+        if not _TASK_KEY.fullmatch(key):
+            raise ValueError(f"Invalid task key in legacy_actions_issues in {PATH}")
+        if type(number) is not int or number < 1:
+            raise ValueError(
+                f"Expected a positive issue number for legacy_actions_issues.{key} "
+                f"in {PATH}"
+            )
+        if number in seen:
+            raise ValueError(
+                f"Refusing duplicate issue #{number} in legacy_actions_issues in {PATH}"
+            )
+        seen.add(number)
+    return issues
+
+
 def _statuses(value):
     if not isinstance(value, dict) or set(value) - set(STAGES):
         raise ValueError(f'Expected "statuses" with only {", ".join(STAGES)} in {PATH}')
@@ -104,8 +140,8 @@ def parse(text):
         data = None
     if not isinstance(data, dict) or set(data) - _KEYS:
         raise ValueError(
-            f"Expected a JSON object with only remote, main, github, gitlab and "
-            f"statuses in {PATH}"
+            "Expected a JSON object with only remote, main, github, gitlab, "
+            f"statuses, auto_review and legacy_actions_issues in {PATH}"
         )
     if "github" in data and "gitlab" in data:
         raise ValueError(f"Configure one host: github or gitlab in {PATH}")
@@ -118,7 +154,18 @@ def parse(text):
     github = _number(data["github"], "github", "project") if "github" in data else None
     gitlab = _number(data["gitlab"], "gitlab", "board") if "gitlab" in data else None
     statuses = _statuses(data.get("statuses", {}))
-    return Config(remote, main, github, statuses, gitlab)
+    auto_review = data.get("auto_review", Config.auto_review)
+    if type(auto_review) is not bool:
+        raise ValueError(f"Expected auto_review to be a boolean in {PATH}")
+    return Config(
+        remote=remote,
+        main=main,
+        github=github,
+        statuses=statuses,
+        gitlab=gitlab,
+        auto_review=auto_review,
+        legacy_actions_issues=_legacy_actions_issues(data, github),
+    )
 
 
 def load(root: Path):

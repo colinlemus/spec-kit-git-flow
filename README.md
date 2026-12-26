@@ -9,14 +9,14 @@ GitHub and GitLab are optional hosts on top of that Git core, and they behave th
 From a project initialized with Spec Kit CLI 1.0.13 or later:
 
 ```sh
-specify extension add git-flow --from https://github.com/colinlemus/spec-kit-git-flow/archive/refs/tags/v1.4.0.zip
+specify extension add git-flow --from https://github.com/colinlemus/spec-kit-git-flow/archive/refs/tags/v1.5.0.zip
 specify extension list
 ```
 
-Review it and confirm the CLI trust prompt. This is a third-party extension, not Spec Kit's built-in `git` or `github` extension. To install from another host or mirror, clone tag `v1.4.0` and install the checkout:
+Review it and confirm the CLI trust prompt. This is a third-party extension, not Spec Kit's built-in `git` or `github` extension. To install from another host or mirror, clone tag `v1.5.0` and install the checkout:
 
 ```sh
-git clone --branch v1.4.0 --depth 1 <mirror-url> spec-kit-git-flow
+git clone --branch v1.5.0 --depth 1 <mirror-url> spec-kit-git-flow
 specify extension add --dev ./spec-kit-git-flow
 ```
 
@@ -28,20 +28,39 @@ specify extension add --dev ./spec-kit-git-flow
 | `/speckit-git-flow-publish` | Runs automatically after task generation in hook-aware agents. Checks the active feature, shows planned branch names and guides the publication PR or MR. |
 | `/speckit-git-flow-sync` | Creates missing task branches from reviewed main, then prints every open task's status. With a host configured, also syncs issues, dependency links and the board, and closes the issues of Done tasks. |
 | `/speckit-git-flow-status` | Prints every open task's status and blockers from Git. Read-only apart from fetching. |
-| `/speckit-git-flow-review` | Marks a task branch's pushed tip for Code Review with a Git note. |
+| `/speckit-git-flow-review` | Marks a task branch's pushed tip for Code Review with a Git note. With [automatic review](#automatic-review) enabled, first opens or reuses a PR or MR. |
+| `/speckit-git-flow-implement` | Runs after `/speckit-implement` in hook-aware agents. Requests review only for one authorized, verified and pushed task when automatic review is enabled. |
 
-Other integrations may display dotted commands such as `/speckit.git-flow.setup`. The required `after_tasks` hook is an agent instruction, not a background watcher. It never treats local drafts as published work. Merge the spec and checklist to main, then run sync to create task branches. Do **not** run another task importer in parallel.
+Other integrations may display dotted commands such as `/speckit.git-flow.setup`. The `after_tasks` and `after_implement` hooks are agent instructions, not background watchers. Merge the spec and checklist to main, then run sync to create task branches. Do **not** run another task importer in parallel.
 
 ## The flow
 
 1. Merge the reviewed `spec.md` and `tasks.md` to main by your normal review path.
 2. Run sync. For each open task without a branch or a merge, it pushes `task/NNN-TXXX` at the fetched main commit and records that commit as the branch's creation point.
-3. Check out the task branch, commit and push. The task is In Progress. Do not check the task's box on the task branch: `/speckit-implement` marks finished tasks `[X]`, so uncheck them before merging. Status and sync warn about a task checked on its own unmerged branch.
-4. Run `review KEY` (for example `review 002:T001`) when the pushed work is ready. The task is in Code Review until a new commit lands on the branch.
+3. Check out the task branch, commit and push. The task is In Progress. Do not check the task's box on the task branch: `/speckit-implement` marks finished tasks `[X]`, so uncheck them before pushing for review. Status and sync warn about a task checked on its own unmerged branch.
+4. Run `review KEY` (for example `review 002:T001`) when the pushed work is ready. The task moves to Code Review. A new commit on the branch moves it back to In Progress, so request review again after pushing fixes.
 5. Merge the task branch into main with a merge commit. The task is Ready for Testing, and the next sync deletes the merged task branch.
 6. After verifying the change, check the task's box in `tasks.md` on main. The task is Done.
 
 To reopen a merged (Ready for Testing) task, push new commits to its branch again; it moves back to In Progress. Done is final: commits on the branch of a Done task change nothing. To reopen a Done task, uncheck its box in `tasks.md` on main through your normal review path. Run sync after a spec merges and after task work; run status any time.
+
+### Automatic review
+
+By default, `review KEY` only pushes a Git note. To open a GitHub pull request or GitLab merge request too, add `"auto_review": true` alongside your [host](#hosts) in `.specify/git-flow.json` and merge the change to main through review. For example, for GitHub project 7:
+
+```json
+{"github": {"project": 7}, "auto_review": true}
+```
+
+Run sync to create the task issue, then request review when the work is verified and pushed. With the same host permissions as sync, `review 002:T001` opens a non-draft PR or MR from `task/002-T001` to the configured main branch. Its body links the issue with `Refs #N`, not a closing keyword. If a matching non-draft review is already open, the command reuses it and adds a missing issue reference. It pushes the Git note only after creating or reusing a review.
+
+- The task must be open and unblocked on main, unchecked on the task branch and have unmerged pushed work. It needs exactly one matching task issue, and that issue must be open.
+- A draft or multiple matching open reviews stop automatic review. A closed, unmerged review blocks creating a replacement. Resolve it on the host first. A previous merge does not prevent review of new work.
+- If creation may have succeeded, inspect the host before rerunning. Writes are not retried automatically. If the notes push failed, rerun `review KEY` to reuse the open review.
+
+In a hook-aware agent, `after_implement` calls `review KEY --implemented` only with prior owner permission for one explicitly completed and verified task. The checked-out task branch must be clean and match the pushed tip. With no host or with `auto_review` absent or false, the hook does nothing and manual review stays note-only.
+
+A push alone never requests review. Neither `sync` nor `status` opens a PR or MR. Review never commits or pushes task work, merges, clears blockers, checks boxes or closes issues. Run sync to mirror review on the board.
 
 ### Dependent tasks
 
@@ -103,9 +122,11 @@ Sync rejects missing, self-referential and circular blockers across all specs, i
 | `main` | `main` | The reviewed branch on that remote. Must be a valid branch name. |
 | `github` | absent | `{"project": N}` turns on the GitHub host with private project number N. |
 | `gitlab` | absent | `{"board": ID}` turns on the GitLab host with issue board ID of the remote's project. |
+| `legacy_actions_issues` | absent | GitHub only: explicitly reviewed task-to-issue migration map. |
+| `auto_review` | `false` | JSON boolean. With a configured host, `true` enables [automatic review](#automatic-review). |
 | `statuses` | absent | Names for the five stages; see [Statuses and your existing workflow](#statuses-and-your-existing-workflow). |
 
-The `remote` and `main` keys are read from your working tree, because they say where to fetch. The `github`, `gitlab` and `statuses` keys are read only from the fetched main commit, so the host and new names take effect only through a reviewed merge. Configure one host at a time: a file with both `github` and `gitlab` is an error. A repeated key anywhere in the file is an error. Commit the file; if your `.gitignore` ignores `.specify/*`, add `!/.specify/git-flow.json`.
+The `remote` and `main` keys are read from your working tree, because they say where to fetch. The `github`, `gitlab`, `auto_review` and `statuses` keys are read only from the fetched main commit. Local edits cannot enable automatic review. Configure one host at a time: a file with both `github` and `gitlab` is an error. A repeated key anywhere in the file is an error. Commit the file; if your `.gitignore` ignores `.specify/*`, add `!/.specify/git-flow.json`.
 
 ## Statuses and your existing workflow
 
@@ -172,7 +193,7 @@ Every command and flag has `--help`, for example `python3 -B "$flow" setup --hel
 
 Git runs with terminal prompts disabled (`GIT_TERMINAL_PROMPT=0`), so missing credentials fail instead of waiting, and every push passes `--no-follow-tags --no-recurse-submodules`, so your tags and submodules are never pushed. Sync, status and review stop with a clear message when Git is older than 2.29 or Python lacks the tar data filter of Python 3.11.4.
 
-Removing the extension with `specify extension remove git-flow` unregisters its commands and hook. Review and remove the guidance separately if retiring the flow. Task branches, notes and any host issues, labels and boards are not deleted.
+Removing the extension with `specify extension remove git-flow` unregisters its commands and hooks. Review and remove the guidance separately if retiring the flow. Task branches, notes and any host issues, labels and boards are not deleted.
 
 ## Hosts
 
@@ -208,7 +229,9 @@ The GitHub host mirrors tasks into GitHub issues and a private GitHub Projects b
 
 Run `python3 -B "$flow" setup --github`. It first checks that the GitHub CLI is signed in as the repository owner and stops before any write otherwise. It then creates or verifies the private board and `speckit` label, writes the `github` key to `.specify/git-flow.json` and copies an existing `SPECKIT_PROJECT_NUMBER` Actions variable once. If an earlier run stopped partway, rerunning setup completes the board: it adds missing Status options and the board view and fixes options that differ from a configured name only in case, keeping the other options. To use a board you already have, run `setup --github --project N`. Without a `statuses` key it imports the board's Status options once, as described in [Import once from your host](#import-once-from-your-host). A board is accepted when it has an option for each configured name and no two options differ only in case. Merge that file to main; sync reads the keys from there.
 
-With the host on, only the repository owner can sync; anyone else stops before any write. Sync recognizes only issues opened by the repository owner and closes Done tasks' issues as completed. Archived cards are never moved or added back.
+With the host on, only the repository owner can sync; anyone else stops before any write. Sync normally recognizes only issues opened by the repository owner and closes Done tasks' issues as completed. Archived cards are never moved or added back.
+
+To keep GitHub Actions issues from a legacy installation, verify each issue on this repository before the first sync. Commit a top-level mapping such as `"legacy_actions_issues": {"001:T001": 42}` alongside `github` on reviewed main. Only those exact issue numbers with matching task markers and GitHub Actions bot authors qualify. A missing or mismatched mapping stops the sync rather than creating a replacement. Do not run both installations concurrently.
 
 Reads that time out or return HTTP 500, 502, 503 or 504 get up to three attempts. Reads that hit a rate limit (HTTP 429, or 403 with a rate-limit message) wait 60 and then 120 seconds, for up to three attempts. A 404 says the resource is missing or not visible to the signed-in account.
 
@@ -230,16 +253,16 @@ With the host on, only a Maintainer or Owner can sync; anyone else stops before 
 
 Setup and sync call `glab api --hostname` with the remote's bare host name, without a port, because glab keys its logins by host name, so a self-managed instance works through the remote's host. For an instance whose API listens on a non-default port, log in once with `glab auth login --hostname gitlab.example.com --api-host gitlab.example.com:8443`. Reads that return HTTP 500, 502, 503 or 504 get up to three attempts. Reads that hit a rate limit (HTTP 429) wait 60 and then 120 seconds, for up to three attempts. A call that times out stops sync. A 404 says the resource is missing or not visible to the signed-in account.
 
-## Upgrade from 1.0, 1.1, 1.2 or 1.3
+## Upgrade from 1.0 through 1.4
 
 Reinstall over the existing extension, then run setup:
 
 ```sh
-specify extension add git-flow --from https://github.com/colinlemus/spec-kit-git-flow/archive/refs/tags/v1.4.0.zip --force
+specify extension add git-flow --from https://github.com/colinlemus/spec-kit-git-flow/archive/refs/tags/v1.5.0.zip --force
 python3 -B .specify/extensions/git-flow/git_flow.py setup
 ```
 
-Setup replaces the released 1.0 to 1.3 guidance in AGENTS.md and the constitution in place with the 1.4.0 text, which names GitLab MRs next to GitHub PRs, says sync closes Done tasks' issues and says sync deletes merged task branches. Review and commit the change.
+Setup updates unmodified guidance in AGENTS.md and the constitution. Review and commit the changes. New in 1.5.0, [automatic review](#automatic-review) is opt-in. No configuration change is needed to keep using Git notes alone.
 
 From 1.3, sync deletes task branches whose work is merged: Done tasks, and Ready for Testing tasks whose merge commit names the branch. The first sync after upgrading deletes every such branch and keeps every task at the same status. To reopen a merged task, push new commits to its branch again.
 
@@ -255,10 +278,10 @@ From 1.0 or 1.1, existing `statuses` keys are kept; the 1.2.0 mapping rules appl
 
 The repository was renamed from `colinlemus/spec-kit-github-flow`; its old archive and commit URLs redirect.
 
-Install 1.4.0 under its new id `git-flow` from the renamed repository, then remove the old `github-flow` extension and run setup:
+Install 1.5.0 under its new id `git-flow` from the renamed repository, then remove the old `github-flow` extension and run setup:
 
 ```sh
-specify extension add git-flow --from https://github.com/colinlemus/spec-kit-git-flow/archive/refs/tags/v1.4.0.zip
+specify extension add git-flow --from https://github.com/colinlemus/spec-kit-git-flow/archive/refs/tags/v1.5.0.zip
 specify extension remove github-flow
 python3 -B .specify/extensions/git-flow/git_flow.py setup
 ```

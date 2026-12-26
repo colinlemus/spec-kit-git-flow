@@ -2,7 +2,7 @@ schema_version: "1.0"
 extension:
   id: git-flow
   name: Spec Kit Git Flow
-  version: "1.4.0"
+  version: "1.5.0"
   description: Publish Spec Kit tasks as Git branches on any remote and derive their status from Git; optionally mirror them to issues and a board on GitHub or GitLab.
   category: integration
   effect: read-write
@@ -37,12 +37,19 @@ provides:
       description: Report every open task's status and blockers from Git, read-only.
     - name: speckit.git-flow.review
       file: commands/review.md
-      description: Mark a task branch's pushed tip for Code Review with a Git note.
+      description: Mark a pushed task tip for Code Review and optionally open or reuse a PR or MR.
+    - name: speckit.git-flow.implement
+      file: commands/implement.md
+      description: Request review after one verified task is complete and pushed, if authorized and enabled.
 hooks:
   after_tasks:
     command: speckit.git-flow.publish
     optional: false
     description: Validate stable task IDs and dependencies and prepare publication.
+  after_implement:
+    command: speckit.git-flow.implement
+    optional: false
+    description: Check permission and eligibility for automatic task review.
 tags:
   - git
   - branches

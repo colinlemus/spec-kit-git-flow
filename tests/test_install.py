@@ -11,7 +11,14 @@ VERSION = re.search(
     r'^  version: "([^"]+)"$', (ROOT / "extension.yml").read_text(), re.MULTILINE
 )[1]
 ENTRY = ".specify/extensions/git-flow/git_flow.py"
-VERBS = ("setup", "publish", "sync", "status", "review")
+COMMANDS = {
+    "setup": "setup",
+    "publish": "publish",
+    "sync": "sync",
+    "status": "status",
+    "review": "review KEY",
+    "implement": "review KEY --implemented",
+}
 
 
 class InstallTests(unittest.TestCase):
@@ -78,23 +85,27 @@ class InstallTests(unittest.TestCase):
         skills = project / ".claude/skills"
         self.assertEqual(
             sorted(p.name for p in skills.glob("speckit-git-flow-*")),
-            [f"speckit-git-flow-{verb}" for verb in sorted(VERBS)],
+            [f"speckit-git-flow-{name}" for name in sorted(COMMANDS)],
         )
-        for verb in VERBS:
-            skill = skills / f"speckit-git-flow-{verb}" / "SKILL.md"
+        for name, args in COMMANDS.items():
+            skill = skills / f"speckit-git-flow-{name}" / "SKILL.md"
             self.assertTrue(skill.is_file(), skill)
-            self.assertIn(f"{ENTRY} {verb}", skill.read_text())
+            self.assertIn(f"{ENTRY} {args}", skill.read_text())
 
         hooks = (project / ".specify/extensions.yml").read_text()
-        event = re.search(r"(?m)^  after_tasks:\n((?:  (?:- |  ).*(?:\n|$))+)", hooks)
-        self.assertIsNotNone(event, hooks)
-        self.assertIn(
-            "  - extension: git-flow\n"
-            "    command: speckit.git-flow.publish\n"
-            "    enabled: true\n"
-            "    optional: false",
-            event[1],
-        )
+        for event, command in (
+            ("after_tasks", "publish"),
+            ("after_implement", "implement"),
+        ):
+            match = re.search(rf"(?m)^  {event}:\n((?:  (?:- |  ).*(?:\n|$))+)", hooks)
+            self.assertIsNotNone(match, hooks)
+            self.assertIn(
+                "  - extension: git-flow\n"
+                f"    command: speckit.git-flow.{command}\n"
+                "    enabled: true\n"
+                "    optional: false",
+                match[1],
+            )
 
         agents = project / "AGENTS.md"
         agents.write_text("# Existing guidance\n")

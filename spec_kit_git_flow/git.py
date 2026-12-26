@@ -24,6 +24,12 @@ def reviewed(note):
     return "review" in note.splitlines()
 
 
+def _review_ref(ref, tip):
+    if not TASK.fullmatch(ref) or not SHA.fullmatch(tip):
+        raise ValueError("Expected a task branch and its pushed commit")
+    return f"refs/heads/{ref}"
+
+
 class Git:
     """Run Git in a project without printing remote URLs or Git's own errors."""
 
@@ -252,6 +258,39 @@ class Git:
 
     def note(self, blob):
         return self.run("cat-file", "blob", blob).stdout.decode("utf-8", "replace")
+
+    def require_implemented(self, ref, tip):
+        """Only hand off a clean task checkout at the fetched commit."""
+        branch = _review_ref(ref, tip)
+        overrides = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+        if any(key in os.environ for key in overrides):
+            raise ValueError("Unset checkout and index overrides for --implemented")
+        top = self.run("rev-parse", "--show-toplevel", check=False)
+        checkout = Path(os.fsdecode(top.stdout.removesuffix(b"\n")))
+        if top.returncode or checkout != Path(self.root).resolve():
+            raise ValueError("Run --implemented from the root of the Git checkout")
+        head = self.run("symbolic-ref", "--quiet", "--no-recurse", "HEAD", check=False)
+        if head.returncode or head.stdout != f"{branch}\n".encode():
+            raise ValueError(f"Check out {ref} before requesting review")
+        if self.run("rev-parse", "--verify", "HEAD").stdout != f"{tip}\n".encode():
+            raise ValueError(f"HEAD must match the pushed tip of {ref}")
+        status = self.run(
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+            check=False,
+        )
+        if status.returncode or status.stderr or status.stdout:
+            raise ValueError(f"Review requires a clean working tree and index on {ref}")
+
+    def require_current_tip(self, ref, tip):
+        """Refuse a hosted review write if the task moved since our fetch."""
+        branch = _review_ref(ref, tip)
+        result = self.run("ls-remote", "--quiet", "--heads", self.remote, branch)
+        if result.stdout != f"{tip}\t{branch}\n".encode():
+            raise ValueError(f"{ref} changed or disappeared on {self.remote}; check it")
 
     def add_review(self, sha):
         """Append review to a commit's note and push it under a lease.

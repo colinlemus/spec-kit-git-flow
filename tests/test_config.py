@@ -74,6 +74,91 @@ class StatusNameTests(unittest.TestCase):
                 self.assertEqual(self.parse_review(name), dict(DEFAULTS, review=name))
 
 
+class AutoReviewTests(unittest.TestCase):
+    def test_auto_review_defaults_off_for_existing_configs(self):
+        self.assertIs(config.parse("{}").auto_review, False)
+        settings = config.Config("up", "trunk", None, dict(DEFAULTS), 5)
+        self.assertEqual(settings.gitlab, 5)
+        self.assertIs(settings.auto_review, False)
+
+    def test_auto_review_accepts_booleans_with_or_without_a_host(self):
+        for host in ({}, {"github": {"project": 3}}, {"gitlab": {"board": 5}}):
+            for enabled in (True, False):
+                with self.subTest(host=host, enabled=enabled):
+                    text = json.dumps(dict(host, auto_review=enabled))
+                    self.assertIs(config.parse(text).auto_review, enabled)
+
+    def test_auto_review_refuses_non_booleans(self):
+        for value in (0, 1, 1.0, "true", "false", None, {}, []):
+            with (
+                self.subTest(value=value),
+                self.assertRaisesRegex(ValueError, "auto_review.*boolean.*git-flow"),
+            ):
+                config.parse(json.dumps({"auto_review": value}))
+
+
+class LegacyActionsIssuesTests(unittest.TestCase):
+    def parse(self, issues, **options):
+        data = dict(github={"project": 3}, legacy_actions_issues=issues, **options)
+        return config.parse(json.dumps(data))
+
+    def test_migration_is_optional_and_independent_of_auto_review(self):
+        self.assertEqual(config.Config().legacy_actions_issues, {})
+        self.assertEqual(config.parse("{}").legacy_actions_issues, {})
+        issues = {"001:T001": 1, "1234:A02": 2, "003:L123456789": 3}
+        settings = self.parse(issues)
+        self.assertEqual(settings.legacy_actions_issues, issues)
+        self.assertIs(settings.auto_review, False)
+        settings = self.parse(issues, auto_review=True)
+        self.assertEqual(settings.legacy_actions_issues, issues)
+        self.assertIs(settings.auto_review, True)
+
+    def test_only_github_can_configure_legacy_issues(self):
+        for host in ({}, {"gitlab": {"board": 5}}):
+            for issues in ({}, {"001:T001": 1}):
+                with (
+                    self.subTest(host=host, issues=issues),
+                    self.assertRaisesRegex(ValueError, "legacy_actions_issues.*github"),
+                ):
+                    config.parse(json.dumps(dict(host, legacy_actions_issues=issues)))
+
+    def test_requires_object_with_canonical_task_keys(self):
+        for value in (None, [], "001:T001", 1):
+            with (
+                self.subTest(value=value),
+                self.assertRaisesRegex(ValueError, "object for legacy_actions_issues"),
+            ):
+                self.parse(value)
+        for key in (
+            "001",
+            "01:T001",
+            "001-T001",
+            "001:t001",
+            "001:T01",
+            "001:X01",
+            "001:L123",
+            "001:T001\n",
+            "００１:T001",
+        ):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "task key"):
+                self.parse({key: 1})
+
+    def test_requires_unique_positive_issue_numbers(self):
+        for number in (True, False, None, 0, -1, 1.0, "1", [], {}):
+            with (
+                self.subTest(number=number),
+                self.assertRaisesRegex(ValueError, "positive"),
+            ):
+                self.parse({"001:T001": number})
+        with self.assertRaisesRegex(ValueError, "duplicate issue"):
+            self.parse({"001:T001": 5, "002:T001": 5})
+        with self.assertRaisesRegex(ValueError, 'duplicate key "001:T001"'):
+            config.parse(
+                '{"github": {"project": 3}, '
+                '"legacy_actions_issues": {"001:T001": 5, "001:T001": 6}}'
+            )
+
+
 class HostTests(unittest.TestCase):
     def test_gitlab_board_is_parsed(self):
         settings = config.parse('{"gitlab": {"board": 12}}')
