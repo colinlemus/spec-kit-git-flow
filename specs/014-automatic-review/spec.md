@@ -22,6 +22,14 @@ for one task, without publishing unfinished work.
 - Missing or false `auto_review`, or Git without a host, keeps manual
   `review KEY` note-only. Reject non-booleans; local edits cannot opt in.
 
+### Upgrading an existing board
+
+A repository that used the retired GitHub Actions workflow may have bot-created
+task issues. Keep only exact task-key to issue-number mappings reviewed on
+main. Verify repository, marker, bot identity and uniqueness before any sync
+write. Stop on stale, duplicate or missing mappings; never trust all bot issues
+or create a second issue for a mapped key. The default remains owner-only.
+
 ## US2 — Hand off only completed work
 
 The `after_implement` agent hook may request review only with permission, on

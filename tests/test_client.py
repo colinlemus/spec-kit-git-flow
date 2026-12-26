@@ -186,6 +186,7 @@ class ClientTests(unittest.TestCase):
         for field in issue:
             self.assertRegex(query, rf"\b{field}\b")
         self.assertIn(".user.login", query)
+        self.assertIn(".user.type", query)
         self.assertIn("@json", query)
         self.assertNotIn("my-org", query)
 

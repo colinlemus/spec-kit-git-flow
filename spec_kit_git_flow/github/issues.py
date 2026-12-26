@@ -43,6 +43,22 @@ def issue_key(client, issue):
     return None
 
 
+def _check_legacy_issue(client, issue, key):
+    user = issue.get("user")
+    body = issue.get("body")
+    if (
+        "pull_request" in issue
+        or not isinstance(user, dict)
+        or user.get("login") != "github-actions[bot]"
+        or user.get("type") != "Bot"
+        or not isinstance(body, str)
+        or MARK.findall(body) != [(client.name.lower(), *key.split(":"))]
+    ):
+        raise ValueError(
+            f"Legacy Actions issue #{issue['number']} does not match {key}"
+        )
+
+
 def _link(repo, main, path, ref=None):
     url = "https://github.com/" + repo
     ref = quote(ref or main, safe="/")
@@ -51,21 +67,42 @@ def _link(repo, main, path, ref=None):
     return f"{url}/blob/{ref}/{path}"
 
 
+def _branch_matches(branch, ref, repo, *, scoped=False):
+    if not isinstance(branch, dict) or branch.get("ref") != ref:
+        return False
+    # The repository-scoped list endpoint already fixes the base repository.
+    if scoped and "repo" not in branch:
+        return True
+    project = branch.get("repo")
+    name = project.get("full_name") if isinstance(project, dict) else None
+    return isinstance(name, str) and name.isascii() and name.lower() == repo.lower()
+
+
 def _task_pulls(client, ref, main):
     base = quote(main, safe="")
     path = f"/pulls?state=all&base={base}&head={client.owner}:{quote(ref, safe='')}"
     return [
         pr
         for pr in client.pages(path + "&per_page=100")
-        if (pr.get("head") or {}).get("ref") == ref
-        and ((pr["head"].get("repo") or {}).get("full_name")) == client.repo
-        and (pr.get("base") or {}).get("ref") == main
+        if _branch_matches(pr.get("head"), ref, client.repo)
+        and _branch_matches(pr.get("base"), main, client.repo, scoped=True)
     ]
 
 
 def _review(pr):
-    state = "merged" if pr.get("merged_at") else pr["state"]
-    return {"number": pr["number"], "state": state, "draft": bool(pr.get("draft"))}
+    if (
+        not isinstance(pr, dict)
+        or type(pr.get("number")) is not int
+        or pr["number"] < 1
+        or pr.get("state") not in ("open", "closed")
+        or not isinstance(pr.get("draft"), bool)
+    ):
+        raise RuntimeError("GitHub returned an unexpected pull request")
+    merged = pr.get("merged_at") or pr.get("merged")
+    if merged and pr["state"] != "closed":
+        raise RuntimeError("GitHub returned an inconsistent pull request state")
+    state = "merged" if merged else pr["state"]
+    return {"number": pr["number"], "state": state, "draft": pr["draft"]}
 
 
 def _noted(client, number, note):
@@ -81,16 +118,36 @@ class GitHubHost:
         self.main = main
 
     def issues(self):
-        """Return the owner's task issues by key, refusing duplicates."""
+        """Return owner issues and explicitly mapped legacy Actions issues by key."""
+        legacy = getattr(self.client, "legacy_actions_issues", {})
+        targets = {}
+        for key, number in legacy.items():
+            if type(number) is not int or number < 1 or number in targets:
+                raise ValueError(
+                    "Expected unique positive numbers in legacy_actions_issues"
+                )
+            targets[number] = key
+        missing = set(targets)
         found = {}
         for issue in self.client.issue_history():
-            key = issue_key(self.client, issue)
+            number = issue.get("number")
+            if type(number) is int and number in targets:
+                key = targets[number]
+                _check_legacy_issue(self.client, issue, key)
+                missing.discard(number)
+            else:
+                key = issue_key(self.client, issue)
             if not key:
                 continue
             if key in found:
                 raise ValueError(f"Duplicate issues for {key}")
             issue["node"] = issue["node_id"]
             found[key] = issue
+        if missing:
+            number = min(missing)
+            raise ValueError(
+                f"Missing legacy Actions issue #{number} for {targets[number]}"
+            )
         return found
 
     def marker(self, key):
@@ -127,9 +184,50 @@ class GitHubHost:
         path = f"/issues/{issue['number']}/dependencies/blocked_by"
         self.client.rest("POST", path, {"issue_id": blocker["id"]})
 
+    def _reviews(self, ref, *, candidates=False):
+        reviews = []
+        for pr in _task_pulls(self.client, ref, self.main):
+            review = _review(pr)
+            if review["state"] == "open":
+                body = pr.get("body")
+                if candidates:
+                    review.update(tip=pr["head"].get("sha"), body=body)
+                elif isinstance(body, str) and body:
+                    review["body"] = body
+            reviews.append(review)
+        return reviews
+
     def reviews(self, ref):
         """Return pull requests from ref in this repository into main."""
-        return [_review(pr) for pr in _task_pulls(self.client, ref, self.main)]
+        return self._reviews(ref)
+
+    def review_candidates(self, ref):
+        """Include the pushed tip and body when considering an open PR for reuse."""
+        return self._reviews(ref, candidates=True)
+
+    def open_review(self, ref, title, body, tip):
+        """Open a non-draft pull request and confirm its source, tip and target."""
+        data = {
+            "head": ref,
+            "base": self.main,
+            "title": title,
+            "body": body,
+            "draft": False,
+        }
+        pr = self.client.rest("POST", "/pulls", data)
+        review = _review(pr)
+        if (
+            not _branch_matches(pr.get("head"), ref, self.client.repo)
+            or not _branch_matches(pr.get("base"), self.main, self.client.repo)
+            or pr["head"].get("sha") != tip
+            or review["state"] != "open"
+            or review["draft"]
+        ):
+            raise RuntimeError(
+                "GitHub did not confirm the pull request; verify remote state "
+                "before retrying"
+            )
+        return review
 
     def refer(self, review, issue, key):
         note = f"Refs #{issue['number']} · Spec Kit task {key}"

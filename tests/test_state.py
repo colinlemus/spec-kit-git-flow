@@ -437,7 +437,8 @@ class StatusCommandTests(Repository):
         for argv, call in (
             (["status"], ("status", (self.root,), {"as_json": False})),
             (["status", "--json"], ("status", (self.root,), {"as_json": True})),
-            (["review", "001:T001"], ("review", (self.root, "001:T001"), {})),
+            (["review", "001:T001"], ("review", (self.root, "001:T001"), {"implemented": False})),
+            (["review", "001:T001", "--implemented"], ("review", (self.root, "001:T001"), {"implemented": True})),
         ):
             with (
                 self.subTest(argv=argv),
@@ -974,7 +975,7 @@ class GuidanceTests(unittest.TestCase):
         self.upgrade(old)
 
     def test_setup_upgrades_the_1_3_guidance_in_place(self):
-        old = flow.RELEASED_GUIDANCE[-1]
+        old = flow.RELEASED_GUIDANCE[4]
         text = " ".join(old.split())
         self.assertIn(
             "Merge with a merge commit for Ready for Testing; new commits on the "
@@ -982,6 +983,12 @@ class GuidanceTests(unittest.TestCase):
             text,
         )
         self.assertIn("open a non-draft GitHub PR or GitLab MR", text)
+        self.upgrade(old)
+
+    def test_setup_upgrades_the_1_4_guidance_in_place(self):
+        old = flow.RELEASED_GUIDANCE[-1]
+        self.assertNotIn("auto_review", old)
+        self.assertIn("auto_review", flow.GUIDANCE)
         self.upgrade(old)
 
     def upgrade(self, old):

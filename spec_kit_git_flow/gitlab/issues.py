@@ -92,12 +92,38 @@ def _link(url, main, path, ref=None):
     return f"{url}/-/{kind}/{ref}/{path}"
 
 
+def _matches(mr, project_id, ref, main, *, strict=False):
+    if (
+        not isinstance(mr, dict)
+        or type(mr.get("source_project_id")) is not int
+        or type(mr.get("target_project_id")) is not int
+        or mr.get("project_id", mr["target_project_id"]) != mr["target_project_id"]
+        or not isinstance(mr.get("source_branch"), str)
+        or not isinstance(mr.get("target_branch"), str)
+        or not mr["source_branch"]
+        or not mr["target_branch"]
+    ):
+        if strict:
+            raise RuntimeError("GitLab did not identify the merge request")
+        return False
+    return (
+        mr["source_project_id"] == mr["target_project_id"] == project_id
+        and mr["source_branch"] == ref
+        and mr["target_branch"] == main
+    )
+
+
 def _review(mr):
-    state = _REVIEWS.get(mr.get("state"))
-    if type(mr.get("iid")) is not int or state is None:
+    state = mr.get("state")
+    if (
+        type(mr.get("iid")) is not int
+        or mr["iid"] <= 0
+        or not isinstance(state, str)
+        or state not in _REVIEWS
+    ):
         raise RuntimeError("GitLab returned an unexpected merge request")
     draft = bool(mr.get("draft") or mr.get("work_in_progress"))
-    return {"number": mr["iid"], "state": state, "draft": draft}
+    return {"number": mr["iid"], "state": _REVIEWS[state], "draft": draft}
 
 
 def _confirmed(reply, number):
@@ -210,8 +236,7 @@ class GitLabHost:
             )
             self.client.post(endpoint, {**data, "link_type": "relates_to"})
 
-    def reviews(self, ref):
-        """Return merge requests from ref in this project into main."""
+    def _merge_requests(self, ref, *, strict=False):
         params = {
             "source_branch": ref,
             "target_branch": self.main,
@@ -219,13 +244,58 @@ class GitLabHost:
             **_PAGE,
         }
         project_id = self.client.project_id
-        return [
-            _review(mr)
-            for mr in self.client.pages("merge_requests", params)
-            if mr.get("source_project_id") == project_id
-            and mr.get("source_branch") == ref
-            and mr.get("target_branch") == self.main
-        ]
+        for mr in self.client.pages("merge_requests", params):
+            if _matches(mr, project_id, ref, self.main, strict=strict):
+                yield mr
+
+    def reviews(self, ref):
+        """Return merge requests from ref in this project into main."""
+        reviews = []
+        for mr in self._merge_requests(ref):
+            review = _review(mr)
+            body = mr.get("description")
+            if isinstance(body, str) and body:
+                review["body"] = body
+            reviews.append(review)
+        return reviews
+
+    def review_candidates(self, ref):
+        """Require an unambiguous history before opening or reusing a review."""
+        candidates = []
+        for mr in self._merge_requests(ref, strict=True):
+            review = _review(mr)
+            if review["state"] == "open":
+                if (
+                    mr["state"] != "opened"
+                    or type(mr.get("draft", mr.get("work_in_progress"))) is not bool
+                    or type(mr.get("work_in_progress", False)) is not bool
+                ):
+                    raise RuntimeError("GitLab returned unclear merge request status")
+                review.update(tip=mr.get("sha"), body=mr.get("description"))
+            candidates.append(review)
+        return candidates
+
+    def open_review(self, ref, title, body, tip):
+        """Create one non-draft merge request and confirm the pushed head."""
+        data = {
+            "source_branch": ref,
+            "target_branch": self.main,
+            "title": title,
+            "description": body,
+        }
+        mr = self.client.post("merge_requests", data)
+        if (
+            not _matches(mr, self.client.project_id, ref, self.main)
+            or mr.get("sha") != tip
+            or mr.get("state") != "opened"
+            or mr.get("draft", mr.get("work_in_progress")) is not False
+            or mr.get("work_in_progress", False) is not False
+        ):
+            raise RuntimeError(
+                "GitLab did not confirm the merge request; verify remote state "
+                "before retrying"
+            )
+        return _review(mr)
 
     def refer(self, review, issue, key):
         note = f"Refs #{issue['number']} · Spec Kit task {key}"

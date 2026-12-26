@@ -10,7 +10,7 @@ from collections.abc import Iterator
 _ISSUE_PAGE = """
 if type != "array" or any(.[]; type != "object") then error("invalid page")
 else map(select(has("pull_request") | not)
-    | {id, number, node_id, state, title, body, labels, user: {login: .user.login}})
+    | {id, number, node_id, state, title, body, labels, user: {login: .user.login, type: .user.type}})
 end | @json
 """
 _NAME = r"(?!\.{1,2}$)[A-Za-z0-9_.-]{1,100}"
@@ -49,6 +49,7 @@ class Client:
         ):
             raise ValueError("Invalid GitHub token")
         self.repo = repo
+        self.legacy_actions_issues = {}
         self.owner, self.name = repo.split("/")
         self._token = token
         self._next_write = 0.0

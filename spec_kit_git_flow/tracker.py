@@ -3,7 +3,8 @@
 A host adapter provides issues(), marker(key), link(path, ref=None),
 create(title, body, labels), edit(issue, body=None, labels=None),
 close(issue, comment), blockers(issue), block(issue, blocker),
-reviews(branch) and refer(review, issue, key). A board adapter provides
+reviews(branch), review_candidates(branch), open_review(ref, title, body, tip) and
+refer(review, issue, key). A board adapter provides
 load(), status(issue), held(issue), ensure(issue, default) and
 move(issue, name).
 """
@@ -187,10 +188,76 @@ def finish(host, board, issue, key, labels):
     settle(board, issue, key, labels)
 
 
-def refer(host, issue, key, reviews):
-    """Reference the task issue from each open review."""
+def _number(item):
+    number = item.get("number") if isinstance(item, dict) else None
+    if type(number) is not int or number < 1:
+        raise RuntimeError("Host returned an invalid issue or review number")
+    return number
+
+
+def _existing_review(ref, reviews):
+    """Reuse one active review; never replace a draft or a declined review."""
+    if not isinstance(reviews, (list, tuple)):
+        raise RuntimeError("Host returned an unexpected review history")
+    active = None
+    declined = False
     for review in reviews:
-        if review["state"] == "open":
+        _number(review)
+        state = review.get("state")
+        if state == "closed":
+            declined = True
+        elif state == "open":
+            if active is not None:
+                raise ValueError(f"Multiple open reviews for {ref}")
+            active = review
+        elif state != "merged":
+            raise RuntimeError("Host returned an unexpected review state")
+    if active is None and declined:
+        raise ValueError(f"{ref} has a closed, unmerged review; check it on the host")
+    if active is not None:
+        if not isinstance(active.get("draft"), bool):
+            raise RuntimeError("Host did not confirm the review's draft status")
+        if active["draft"]:
+            raise ValueError(f"{ref} has a draft review; mark it ready on the host")
+    return active
+
+
+def _reference(number, key):
+    return f"Refs #{number} · Spec Kit task {key}"
+
+
+def ensure_review(host, task, tip):
+    """Return the number of the review linked to this pushed task's open issue."""
+    key = task.key
+    issue = host.issues().get(key)
+    if not isinstance(issue, dict) or issue.get("state") != "open":
+        raise ValueError(f"{key} needs an open task issue; check the host and run sync")
+    number = _number(issue)
+    ref = branch(key)
+    review = _existing_review(ref, host.review_candidates(ref))
+    if review is not None:
+        if review.get("tip") != tip:
+            raise ValueError(f"Open review for {ref} does not match the pushed tip")
+        if "body" not in review or not isinstance(review["body"], (str, type(None))):
+            raise RuntimeError("Host returned an unexpected review body")
+        refer(host, issue, key, [review])
+        return review["number"]
+
+    title = f"Spec Kit task {key}"
+    review = host.open_review(ref, title, _reference(number, key), tip)
+    number = _number(review)
+    if review.get("state") != "open" or review.get("draft") is not False:
+        raise RuntimeError("Host did not confirm an open review; check before retrying")
+    return number
+
+
+def refer(host, issue, key, reviews):
+    """Reference the issue unless the review body already has the exact line."""
+    for review in reviews:
+        if review["state"] != "open":
+            continue
+        body = review.get("body") or ""
+        if _reference(issue["number"], key) not in body.splitlines():
             host.refer(review, issue, key)
 
 

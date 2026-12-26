@@ -112,7 +112,7 @@ class ExtensionTests(unittest.TestCase):
                     self.assertTrue(action.help, f"{name} {action.dest}")
                     options.add(action.dest)
         self.assertEqual(
-            options, {"github", "gitlab", "project", "board", "json", "key"}
+            options, {"github", "gitlab", "project", "board", "json", "key", "implemented"}
         )
 
     def test_review_before_pushing_says_to_push_first(self):
@@ -356,7 +356,7 @@ class ExtensionTests(unittest.TestCase):
         self.assertEqual(self.rules.read_text(), "# Existing constitution\n")
 
     def test_every_released_guidance_block_is_replaced(self):
-        self.assertEqual(len(flow.RELEASED_GUIDANCE), 5)
+        self.assertEqual(len(flow.RELEASED_GUIDANCE), 6)
         for old in flow.RELEASED_GUIDANCE:
             self.assertTrue(old.startswith(tuple(h + "\n" for h in flow.HEADINGS)))
             self.agents.write_text("# Other instructions\n\n" + old + "\n## Later\n")
