@@ -18,7 +18,7 @@ from spec_kit_git_flow.config import PATH, Config, load, parse
 from spec_kit_git_flow.git import Git
 from spec_kit_git_flow.github.board import Board, status_options
 from spec_kit_git_flow.github.client import Client
-from spec_kit_git_flow.github.issues import GitHubHost, issues
+from spec_kit_git_flow.github.issues import GitHubBoard, GitHubHost, issues
 from spec_kit_git_flow.github.issues import sync as flow_sync
 from spec_kit_git_flow.github.setup_board import setup_board
 from spec_kit_git_flow.gitlab import board as gitlab_board
@@ -60,10 +60,14 @@ task's issue on a configured host. Done is final: to reopen a Done task,
 uncheck its box on main through review and reopen its issue on a host. Run
 sync after a spec merges and after task work; run status any time.
 """
-GUIDANCE = GUIDANCE_14 + (
+GUIDANCE_15 = GUIDANCE_14 + (
     'With "auto_review": true on reviewed main and a configured host, review '
     "opens or reuses the task PR or MR before marking review. The after_implement "
     "hook requests it only for one verified, authorized, clean and pushed task.\n"
+)
+GUIDANCE = GUIDANCE_15 + (
+    "After merging one task or its verified checkbox, use `sync KEY` for that "
+    "task only. Use full `sync` for new specs, bulk changes or repair.\n"
 )
 KEY = re.compile(r"[0-9]{3,}:[A-Z][0-9]{2,}")
 GITHUB = re.compile(
@@ -138,6 +142,7 @@ Done is final: to reopen a Done task, uncheck its box on main through review
 and reopen its issue on a host. Run sync after a spec merges and after task
 work; run status any time.
 """,
+    GUIDANCE_15,
     GUIDANCE_14,
 )
 HEADINGS = ("## Spec Kit GitHub Flow", "## Spec Kit Git Flow")
@@ -578,13 +583,29 @@ def _github(git, reviewed):
     return client
 
 
-def sync(root):
+def _merged_task(git, tasks, sha, statuses, key):
+    task = next((t for t in tasks if t.key == key), None)
+    if task is None:
+        raise ValueError(f"{key} is not a task on {git.main}")
+    (row,), branches = derive_merged(git, tasks, sha, statuses, key=key)
+    if row.stage not in (READY, DONE):
+        raise ValueError(f"{key} is not merged or checked on {git.main}")
+    return task, row, branches
+
+
+def sync(root, key=None):
+    if key is not None and not KEY.fullmatch(key):
+        raise ValueError("Expected a task key like 001:T001")
     settings = load(root)
     git = Git(root, settings.remote, settings.main)
     with git.snapshot() as (specs, text, sha):
         reviewed = parse(text) if text is not None else Config()
         number, statuses = reviewed.github, reviewed.statuses
         tasks = _catalog(specs, reviewed)
+        if key is not None:
+            task, row, branches = _merged_task(git, tasks, sha, statuses, key)
+            if reviewed.gitlab and row.stage == READY and row.status == statuses[DONE]:
+                raise ValueError("GitLab needs distinct ready and done statuses")
         client = board = known = host = None
         if reviewed.gitlab is not None:
             client = gitlab_host(git.url())
@@ -598,6 +619,18 @@ def sync(root):
                 client = _github(git, reviewed)
                 board = Board(client, number, lifecycle=True, statuses=statuses)
                 known = issues(client)
+        if key is not None:
+            if known is not None:
+                if key not in known:
+                    raise ValueError(f"{key} needs an existing task issue; run full sync")
+                if host is None:
+                    host = GitHubHost(client, git.main)
+                    board.load_item(known[key]["node"])
+                    board = GitHubBoard(board)
+                tracker.reconcile(host, board, [task], known, statuses, {key: row.stage})
+            delete_merged(git, branches)
+            print(f"Synced {key} at {sha} · Git: {row.status}")
+            return
         closed = {k for k, issue in (known or {}).items() if issue["state"] == "closed"}
         print(f"Syncing {settings.remote}/{settings.main} at {sha[:12]}")
         rows, branches = derive_merged(git, tasks, sha, statuses)
@@ -753,10 +786,8 @@ def parser():
         "publish", help="preview the active feature's tasks and branches offline"
     )
     commands.add_parser(
-        "sync",
-        help="create missing task branches from main, delete merged ones and "
-        "update the host",
-    )
+        "sync", help="sync one finished task, or publish and reconcile the full catalog"
+    ).add_argument("key", nargs="?", help="merged or checked task, e.g. 001:T001")
     commands.add_parser(
         "status", help="report each open task's status from the remote"
     ).add_argument("--json", action="store_true", help="print every task as JSON")
@@ -786,7 +817,9 @@ def main():
             publish(root)
             return
         if args.command == "sync":
-            sync(root)
+            if args.key is None and len(sys.argv) != 2:
+                command_line.error("sync requires one task key or no arguments")
+            sync(root, args.key)
             return
         if args.command == "status":
             status(root, as_json=args.json)

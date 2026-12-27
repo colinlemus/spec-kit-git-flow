@@ -67,11 +67,14 @@ def derive(git, tasks, main, statuses=None):
     return derive_merged(git, tasks, main, statuses)[0]
 
 
-def derive_merged(git, tasks, main, statuses=None):
+def derive_merged(git, tasks, main, statuses=None, *, key=None):
     """Return derive's rows and the merged task branches sync may delete.
 
     The branches are (key, branch, fetched tip) tuples, in catalog order.
     """
+    done = {task.key for task in tasks if task.done}
+    if key is not None:
+        tasks = [task for task in tasks if task.key == key]
     chain, subjects = git.history(main)
     named = {name for subject in subjects for name in _NAMED.findall(subject)}
     branches = git.task_branches()
@@ -94,7 +97,7 @@ def derive_merged(git, tasks, main, statuses=None):
             labels[stage[task.key]],
             stage[task.key],
             branch(task.key),
-            tuple(key for key in task.dependencies if stage[key] != DONE),
+            tuple(dep for dep in task.dependencies if dep not in done),
             stage[task.key] in (PROGRESS, REVIEW)
             and _checked(git, task, branches[branch(task.key)], cache),
         )

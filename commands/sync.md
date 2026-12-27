@@ -1,7 +1,17 @@
 ---
-description: Create task branches from reviewed main, delete merged ones and report their status.
+description: Sync one finished task by key or publish and reconcile the full catalog.
 ---
 
+For a single completed merge, confirm the exact task key and permission.
+From the consuming repository root run
+`python3 -B .specify/extensions/git-flow/git_flow.py sync 001:T001`
+with the requested key. Never drop an invalid or missing key to retry in bulk.
+This path requires a merge or checked box on reviewed main and, when hosted,
+an existing issue. It only reconciles that task and may delete only its
+eligible merged branch. Report the Git stage separately from any card change.
+Repeat with that key after reviewed checklist acceptance for Done.
+
+Use the following full sync only for a new spec, bulk changes or explicit repair.
 From the consuming repository root, confirm that the reviewed checklist has
 merged to main on the configured remote (`origin` unless
 `.specify/git-flow.json` names another). If authorized, run
