@@ -54,7 +54,7 @@ class ExtensionTests(unittest.TestCase):
                     flow.main()
         self.assertEqual(configure.call_args.args[0].repo, "demo/sample")
         self.assertEqual(configure.call_args.args[1], self.root)
-        sync.assert_called_once_with(self.root)
+        sync.assert_called_once_with(self.root, None)
         url.assert_called_once()
         self.assertEqual(url.call_args.args[0].remote, "upstream")
 
@@ -95,6 +95,12 @@ class ExtensionTests(unittest.TestCase):
         code, stderr = self.main("review")
         self.assertEqual(code, 2)
         self.assertIn("usage:", stderr)
+
+    def test_empty_sync_argument_separator_cannot_invoke_bulk(self):
+        with patch("git_flow.sync") as sync:
+            code, _ = self.main("sync", "--")
+        self.assertEqual(code, 2)
+        sync.assert_not_called()
 
     def test_every_command_and_option_has_help(self):
         parser = flow.parser()
@@ -356,7 +362,7 @@ class ExtensionTests(unittest.TestCase):
         self.assertEqual(self.rules.read_text(), "# Existing constitution\n")
 
     def test_every_released_guidance_block_is_replaced(self):
-        self.assertEqual(len(flow.RELEASED_GUIDANCE), 6)
+        self.assertEqual(len(flow.RELEASED_GUIDANCE), 7)
         for old in flow.RELEASED_GUIDANCE:
             self.assertTrue(old.startswith(tuple(h + "\n" for h in flow.HEADINGS)))
             self.agents.write_text("# Other instructions\n\n" + old + "\n## Later\n")

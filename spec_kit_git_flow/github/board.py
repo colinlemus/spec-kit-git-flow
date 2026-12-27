@@ -192,6 +192,14 @@ class Board:
                 self.items[_node_id(content)] = _item_status(item)
         return cursor
 
+    def load_item(self, issue_node_id: str) -> None:
+        if not isinstance(issue_node_id, str) or not issue_node_id.strip():
+            raise ValueError("Issue node ID required; run full sync")
+        if issue_node_id not in self.items:
+            self._load_membership(issue_node_id)
+        if issue_node_id not in self.items:
+            raise ValueError(f"No card in project #{self._number}; run full sync")
+
     def _load_membership(self, issue):
         after = None
         seen = set()

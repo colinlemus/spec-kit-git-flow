@@ -9,14 +9,14 @@ GitHub and GitLab are optional hosts on top of that Git core, and they behave th
 From a project initialized with Spec Kit CLI 1.0.13 or later:
 
 ```sh
-specify extension add git-flow --from https://github.com/colinlemus/spec-kit-git-flow/archive/refs/tags/v1.5.0.zip
+specify extension add git-flow --from https://github.com/colinlemus/spec-kit-git-flow/archive/refs/tags/v1.6.0.zip
 specify extension list
 ```
 
-Review it and confirm the CLI trust prompt. This is a third-party extension, not Spec Kit's built-in `git` or `github` extension. To install from another host or mirror, clone tag `v1.5.0` and install the checkout:
+Review it and confirm the CLI trust prompt. This is a third-party extension, not Spec Kit's built-in `git` or `github` extension. To install from another host or mirror, clone tag `v1.6.0` and install the checkout:
 
 ```sh
-git clone --branch v1.5.0 --depth 1 <mirror-url> spec-kit-git-flow
+git clone --branch v1.6.0 --depth 1 <mirror-url> spec-kit-git-flow
 specify extension add --dev ./spec-kit-git-flow
 ```
 
@@ -26,7 +26,7 @@ specify extension add --dev ./spec-kit-git-flow
 | --- | --- |
 | `/speckit-git-flow-setup` | Adds or updates the guidance in AGENTS.md and the constitution, removes an unmodified workflow from 0.x releases, migrates 0.x configuration and, on request, configures the GitHub or GitLab host and imports its board's statuses once. |
 | `/speckit-git-flow-publish` | Runs automatically after task generation in hook-aware agents. Checks the active feature, shows planned branch names and guides the publication PR or MR. |
-| `/speckit-git-flow-sync` | Creates missing task branches from reviewed main, then prints every open task's status. With a host configured, also syncs issues, dependency links and the board, and closes the issues of Done tasks. |
+| `/speckit-git-flow-sync` | With a key, [sync one finished task](#single-task-sync). Without one, publish missing branches and synchronize issues, links and board status across the project. |
 | `/speckit-git-flow-status` | Prints every open task's status and blockers from Git. Read-only apart from fetching. |
 | `/speckit-git-flow-review` | Marks a task branch's pushed tip for Code Review with a Git note. With [automatic review](#automatic-review) enabled, first opens or reuses a PR or MR. |
 | `/speckit-git-flow-implement` | Runs after `/speckit-implement` in hook-aware agents. Requests review only for one authorized, verified and pushed task when automatic review is enabled. |
@@ -39,10 +39,26 @@ Other integrations may display dotted commands such as `/speckit.git-flow.setup`
 2. Run sync. For each open task without a branch or a merge, it pushes `task/NNN-TXXX` at the fetched main commit and records that commit as the branch's creation point.
 3. Check out the task branch, commit and push. The task is In Progress. Do not check the task's box on the task branch: `/speckit-implement` marks finished tasks `[X]`, so uncheck them before pushing for review. Status and sync warn about a task checked on its own unmerged branch.
 4. Run `review KEY` (for example `review 002:T001`) when the pushed work is ready. The task moves to Code Review. A new commit on the branch moves it back to In Progress, so request review again after pushing fixes.
-5. Merge the task branch into main with a merge commit. The task is Ready for Testing, and the next sync deletes the merged task branch.
-6. After verifying the change, check the task's box in `tasks.md` on main. The task is Done.
+5. Merge the task branch into main with a merge commit. Run `sync KEY` for Ready for Testing and cleanup of that merged branch.
+6. After verification, merge the reviewed checkbox change on main. Run `sync KEY` again for Done.
 
 To reopen a merged (Ready for Testing) task, push new commits to its branch again; it moves back to In Progress. Done is final: commits on the branch of a Done task change nothing. To reopen a Done task, uncheck its box in `tasks.md` on main through your normal review path. Run sync after a spec merges and after task work; run status any time.
+
+### Single-task sync
+
+Use `python3 -B .specify/extensions/git-flow/git_flow.py sync 002:T001` after a
+task merge. This validates the full catalog on fetched main and the trusted
+host issue index, but updates only the selected task. It checks no dependency
+links or other tasks' reviews. It does not create issues or branches, rewrite
+issue descriptions or move parked open cards. Branch deletion uses the same
+merged-tip and lease checks as full sync.
+
+The task must be merged or checked on main. A configured host requires an
+existing task issue and GitHub requires its project card. Use distinct ready
+and done names on GitLab to avoid closing an open issue. A refusal never
+falls back to a bulk operation. The reported Git stage is not confirmation
+that a parked card moved. Use plain `sync` for new specs, bulk checklist
+updates, dependency changes or explicit repair.
 
 ### Automatic review
 
@@ -180,6 +196,7 @@ flow=.specify/extensions/git-flow/git_flow.py
 python3 -B "$flow" setup
 python3 -B "$flow" publish
 python3 -B "$flow" sync
+python3 -B "$flow" sync 002:T001
 python3 -B "$flow" status
 python3 -B "$flow" status --json
 python3 -B "$flow" review 002:T001
@@ -258,7 +275,7 @@ Setup and sync call `glab api --hostname` with the remote's bare host name, with
 Reinstall over the existing extension, then run setup:
 
 ```sh
-specify extension add git-flow --from https://github.com/colinlemus/spec-kit-git-flow/archive/refs/tags/v1.5.0.zip --force
+specify extension add git-flow --from https://github.com/colinlemus/spec-kit-git-flow/archive/refs/tags/v1.6.0.zip --force
 python3 -B .specify/extensions/git-flow/git_flow.py setup
 ```
 
@@ -278,10 +295,10 @@ From 1.0 or 1.1, existing `statuses` keys are kept; the 1.2.0 mapping rules appl
 
 The repository was renamed from `colinlemus/spec-kit-github-flow`; its old archive and commit URLs redirect.
 
-Install 1.5.0 under its new id `git-flow` from the renamed repository, then remove the old `github-flow` extension and run setup:
+Install 1.6.0 under its new id `git-flow` from the renamed repository, then remove the old `github-flow` extension and run setup:
 
 ```sh
-specify extension add git-flow --from https://github.com/colinlemus/spec-kit-git-flow/archive/refs/tags/v1.5.0.zip
+specify extension add git-flow --from https://github.com/colinlemus/spec-kit-git-flow/archive/refs/tags/v1.6.0.zip
 specify extension remove github-flow
 python3 -B .specify/extensions/git-flow/git_flow.py setup
 ```

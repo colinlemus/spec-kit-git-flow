@@ -116,6 +116,48 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(lookup.kwargs, {"issue": "C", "after": None})
         self.assertIn("addProjectV2ItemById", add.args[0])
 
+    def test_load_item_reuses_cached_and_archived_cards_without_scanning(self):
+        self.api.side_effect = [
+            page(item("A", "3"), cursor="more"),
+            memberships(membership("other", "0"), cursor="next"),
+            memberships(membership("project", "2", archived=True)),
+        ]
+        board = Board(self.client, 5, lifecycle=True)
+        board.load_item("A")
+        self.assertEqual(board.status("A"), "Ready for Testing")
+        self.api.assert_called_once()
+        board.load_item("I")
+        board.load_item("I")
+        self.assertTrue(board.held("I"))
+        self.assertIsNone(board.status("I"))
+        _, first, second = self.api.call_args_list
+        self.assertEqual(first.kwargs, {"issue": "I", "after": None})
+        self.assertEqual(second.kwargs, {"issue": "I", "after": "next"})
+
+    def test_load_item_preserves_a_parked_card(self):
+        self.api.side_effect = [
+            page(cursor="more", names=(*STATUSES, "Blocked")),
+            memberships(membership("project", "5")),
+        ]
+        board = Board(self.client, 5, lifecycle=True)
+        board.load_item("I")
+        self.assertTrue(board.held("I"))
+        self.assertEqual(board.status("I"), "Blocked")
+
+    def test_load_item_rejects_invalid_ids_and_never_adds_missing_cards(self):
+        self.api.side_effect = [page(cursor="more"), memberships(membership("other"))]
+        board = Board(self.client, 5, lifecycle=True)
+        for issue in (None, " ", {"node": "I"}):
+            with self.subTest(issue=issue), self.assertRaisesRegex(
+                ValueError, "full sync"
+            ):
+                board.load_item(issue)
+        self.api.assert_called_once()
+        with self.assertRaisesRegex(ValueError, "card.*full sync"):
+            board.load_item("I")
+        self.assertEqual(self.api.call_args.kwargs, {"issue": "I", "after": None})
+        self.assertTrue(self.api.call_args.args[0].startswith("query"))
+
     def test_lifecycle_on_10000_cards_reads_only_first_page_and_missing_issue(self):
         def read(query, **variables):
             if "projectItems" in query:

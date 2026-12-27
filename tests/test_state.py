@@ -11,7 +11,7 @@ from unittest.mock import patch
 import git_flow as flow
 from spec_kit_git_flow.catalog import catalog
 from spec_kit_git_flow.git import Git
-from spec_kit_git_flow.state import derive
+from spec_kit_git_flow.state import derive, derive_merged
 
 PRINT = print
 TASKS = (
@@ -237,6 +237,23 @@ class StatusTableTests(Repository):
         self.merge(tip, "Merge branch 'task/001-T001'")
         self.work("task/001-T001", start=tip)
         self.assertEqual(self.status_of(), "In Progress")
+
+    def test_single_key_checks_only_its_tip_but_keeps_catalog_blockers(self):
+        self.publish(TASKS + "- [ ] T005 Verify (depends on T001 and T002)\n")
+        self.merge(self.work("task/001-T001"), "Merge branch 'task/001-T001'")
+        self.work("task/001-T004")
+        tip = self.work("task/001-T005")
+        self.merge(tip, "Merge branch 'task/001-T005'")
+        repo = Git(self.root)
+        with repo.snapshot() as (specs, _, sha):
+            with patch.object(repo, "ahead", wraps=repo.ahead) as ahead:
+                rows, merged = derive_merged(repo, catalog(specs), sha, key="001:T005")
+        self.assertEqual({call.args[1] for call in ahead.call_args_list}, {tip})
+        (row,) = rows
+        self.assertEqual(row.key, "001:T005")
+        self.assertEqual(row.stage, "ready")
+        self.assertEqual(row.blocked_by, ("001:T001",))
+        self.assertEqual(merged, [("001:T005", "task/001-T005", tip)])
 
     def test_blocked_by_lists_dependencies_that_are_not_done(self):
         repo = Git(self.root)
@@ -986,9 +1003,15 @@ class GuidanceTests(unittest.TestCase):
         self.upgrade(old)
 
     def test_setup_upgrades_the_1_4_guidance_in_place(self):
-        old = flow.RELEASED_GUIDANCE[-1]
+        old = flow.GUIDANCE_14
         self.assertNotIn("auto_review", old)
         self.assertIn("auto_review", flow.GUIDANCE)
+        self.upgrade(old)
+
+    def test_setup_upgrades_the_1_5_guidance_without_leaving_duplicate_hooks(self):
+        old = flow.GUIDANCE_15
+        self.assertIn("sync KEY", flow.GUIDANCE)
+        self.assertEqual(flow.GUIDANCE.count("after_implement"), 1)
         self.upgrade(old)
 
     def upgrade(self, old):
