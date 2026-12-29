@@ -10,6 +10,22 @@ keeps the GitHub host). Merge only with a passing `ci/local` note; check it
 with `git fetch origin refs/notes/ci:refs/notes/ci && git notes --ref=ci show
 <sha>`.
 
+## Spec first
+
+Every new feature starts as a spec. A new feature is a new command, flag,
+config key, host behavior or other user-visible behavior. Bug fixes that
+restore documented behavior, tests, docs and tooling need no spec.
+
+1. Create the spec with Spec Kit's own flow: `/speckit-specify`,
+   `/speckit-clarify`, `/speckit-plan`, `/speckit-tasks`, `/speckit-analyze`.
+2. Publish it with this repository's Git Flow: run the publish preflight, then
+   merge a reviewed spec PR to main.
+3. Run sync on the merged main to create the task branches and issues.
+4. Build each task on its own task branch.
+
+Write no feature code before the spec is merged. If you are asked for a feature
+that has no merged spec, write the spec first.
+
 ## Spec Kit Git Flow
 
 Publish the reviewed spec.md and tasks.md together by PR, MR or merge to main.

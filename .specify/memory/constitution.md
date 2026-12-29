@@ -23,6 +23,14 @@
    refs/notes/ci, plus review. Verify the merged behavior before marking the
    task done. Done means the task is checked in tasks.md on main after
    verification.
+5. **Specify every feature first.** Make each new feature a spec with Spec
+   Kit's creation flow (specify, clarify, plan, tasks, analyze). Publish it
+   through this repository's Git Flow: publish preflight, reviewed spec PR
+   merged to main, then sync creates the task branches and issues, with one
+   task branch per task. Write no feature code before the spec is merged. A new
+   feature is a new command, flag, config key, host behavior or other
+   user-visible behavior. Bug fixes that restore documented behavior, tests,
+   docs and tooling need no spec.
 
 ## Governance
 
@@ -31,9 +39,12 @@ versions for incompatible rules, minor for new principles, patch for corrections
 Check the plan and each change against these principles. Record any exception
 and its owner approval in the review. 3.0.0 is major because the required
 platform and the merge rule change. 3.1.0 adds GitLab as an equal host; 3.1.1 names MRs and issue closing; 3.2.0
-lets sync delete task branches once their work is merged.
+lets sync delete task branches once their work is merged. 3.3.0 is minor
+because it adds principle 5, so features are agreed before code is written.
+Migration: merged specs and their tasks are unaffected; feature work without a
+merged spec stops until its spec is merged.
 
-**Version**: 3.2.0 | **Ratified**: 2026-12-18 | **Last Amended**: 2026-12-21
+**Version**: 3.3.0 | **Ratified**: 2026-12-18 | **Last Amended**: 2026-12-29
 
 ## Spec Kit Git Flow
 
