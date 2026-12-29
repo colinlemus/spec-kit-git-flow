@@ -25,7 +25,7 @@ _KEYS = {
     "legacy_actions_issues",
     "batch",
 }
-_BATCH_KEYS = {"test", "limit", "timeout", "env"}
+_BATCH_KEYS = {"test", "limit", "timeout", "env", "reuse_checkout"}
 _VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _WORDS = re.compile(r"[A-Z]+")
 _CREDENTIAL_NAMES = {
@@ -59,6 +59,7 @@ class Batch:
     limit: int = 5
     timeout: int = 1800
     env: tuple[str, ...] = ()
+    reuse_checkout: bool = False
 
 
 @dataclass(frozen=True)
@@ -208,7 +209,8 @@ def _batch(value):
     """Return the validated batch settings."""
     if not isinstance(value, dict) or set(value) - _BATCH_KEYS:
         raise ValueError(
-            f'Expected "batch" with only test, limit, timeout and env in {PATH}'
+            'Expected "batch" with only test, limit, timeout, env and reuse_checkout '
+            f"in {PATH}"
         )
     test = value.get("test")
     if not isinstance(test, list) or not test or not all(map(_argument, test)):
@@ -222,7 +224,11 @@ def _batch(value):
             raise ValueError(
                 f"Expected a number from 1 to {highest} for batch.{key} in {PATH}"
             )
-    return Batch(tuple(test), env=_batch_env(value.get("env", [])), **numbers)
+    reuse = value.get("reuse_checkout", Batch.reuse_checkout)
+    if type(reuse) is not bool:
+        raise ValueError(f"Expected batch.reuse_checkout to be a boolean in {PATH}")
+    names = _batch_env(value.get("env", []))
+    return Batch(tuple(test), env=names, reuse_checkout=reuse, **numbers)
 
 
 def parse(text):

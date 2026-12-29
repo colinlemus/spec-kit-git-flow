@@ -30,6 +30,12 @@ run was interrupted or a push was rejected, report it and rerun the same command
 it finishes what is left and does not repeat a test that is already recorded for
 the same commit and settings.
 
+With `"reuse_checkout": true`, tests run in one kept checkout per clone, whose
+path the command prints. It carries ignored files and Git directory files from
+earlier batches. If batch refuses that checkout, report the reason and the path.
+Delete that directory only when the owner agrees and no batch is running, and
+never clean, reset or repair it to get past a refusal.
+
 Batch does not contact a host. With `github` or `gitlab` configured, open one PR
 or MR by hand from the batch branch to main, ask for a merge commit and use no
 closing keyword. Otherwise a person merges the batch after review with the
