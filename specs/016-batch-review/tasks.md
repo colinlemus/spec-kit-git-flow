@@ -28,7 +28,7 @@ ticks both boxes.
 **Independent Test**: Merge a recorded batch into a local bare remote, delete a
 task branch by hand and run sync.
 
-- [ ] T002 [US2] Derive Ready for Testing from batch records and clean up merged batches (depends on T001).
+- [x] T002 [US2] Derive Ready for Testing from batch records and clean up merged batches (depends on T001).
   Test in tests/test_batch_state.py every row of the plan's experiment table with
   a real bare remote, plus a missing or malformed record, a refused delete, and
   the moved-main warning. Add record read and write, `batch/*` fetch and leased
