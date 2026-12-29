@@ -48,7 +48,7 @@ one tested batch branch with a named merge commit per task.
   Change spec_kit_git_flow/config.py and add the runner to
   spec_kit_git_flow/batch.py. Document in README.md that this is not a sandbox and
   what listing `HOME` exposes. (FR-004, FR-005, FR-017)
-- [ ] T004 [US1] Add the batch command for any Git remote (depends on T002 and T003).
+- [x] T004 [US1] Add the batch command for any Git remote (depends on T002 and T003).
   Test in tests/test_batch.py: order, a blocker in the same batch, a contained
   branch, every refusal in the spec, conflict, failing test, a move of main or a
   tip during the test, an interruption after each publish step, a new test run
