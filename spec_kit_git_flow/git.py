@@ -205,31 +205,38 @@ class Git:
         return self.run("cat-file", "blob", f"{sha}:{path}").stdout
 
     @contextmanager
-    def snapshot(self):
-        """Yield specs, git-flow.json text and commit from a fresh fetch of main."""
-        if not hasattr(tarfile, "data_filter"):
-            raise ValueError("Python 3.11.4 or newer is required")
-        sha = self.fetch()
-        unsafe = f"Unsafe entry under specs/ on {self.main}"
+    def specs(self, sha, source):
+        """Yield a commit's specs/ folder, extracted to a temporary directory."""
+        unsafe = f"Unsafe entry under specs/ on {source}"
         row = self.run("ls-tree", "--full-tree", sha, "--", "specs").stdout.split()
         if not row:
-            raise ValueError(f"No specs/ on {self.main} yet; merge a spec first")
+            raise ValueError(f"No specs/ on {source} yet; merge a spec first")
         if row[1] != b"tree":
             raise ValueError(unsafe)
         archive = self.run("archive", "--format=tar", sha, "specs").stdout
-        config = self.show(sha, PATH)
-        text = None if config is None else config.decode("utf-8")
         with TemporaryDirectory(prefix="git-flow-main-") as tmp:
             try:
                 with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
                     tar.extractall(tmp, filter="data")
             except tarfile.TarError:
                 raise ValueError(unsafe) from None
-            yield Path(tmp) / "specs", text, sha
+            yield Path(tmp) / "specs"
+
+    @contextmanager
+    def snapshot(self):
+        """Yield specs, git-flow.json text and commit from a fresh fetch of main."""
+        if not hasattr(tarfile, "data_filter"):
+            raise ValueError("Python 3.11.4 or newer is required")
+        sha = self.fetch()
+        with self.specs(sha, self.main) as specs:
+            config = self.show(sha, PATH)
+            text = None if config is None else config.decode("utf-8")
+            yield specs, text, sha
 
     def push_branch(self, name, sha):
-        """Create a task branch on the remote; never move an existing one."""
-        if not TASK.fullmatch(name) or not SHA.fullmatch(sha):
+        """Create a task or batch branch on the remote; never move an existing one."""
+        batch = BATCH.fullmatch(name)
+        if not (batch or TASK.fullmatch(name)) or not SHA.fullmatch(sha):
             raise ValueError(f"Refusing to push {name!r}")
         ref = f"refs/heads/{name}"
         result = self.run(
@@ -241,7 +248,8 @@ class Git:
             timeout=120,
         )
         if result.returncode:
-            raise ValueError(f"push of {name} was rejected; rerun sync")
+            command = "batch" if batch else "sync"
+            raise ValueError(f"push of {name} was rejected; rerun {command}")
         self.run("update-ref", f"{self.refs}/heads/{name}", sha)
 
     def delete_branch(self, name, sha):
@@ -294,9 +302,28 @@ class Git:
         count = self.run("rev-list", "--count", f"{base}..{tip}").stdout.decode()
         return int(count)
 
-    def commits(self, sha):
-        """Return every commit reachable from a commit."""
-        return set(self.run("rev-list", sha, timeout=120).stdout.decode().split())
+    def commits(self, sha, base=None):
+        """Return every commit reachable from sha, without those on base if given."""
+        revisions = (sha, f"^{base}") if base else (sha,)
+        rows = self.run("rev-list", *revisions, timeout=120)
+        return set(rows.stdout.decode().split())
+
+    def take(self, source, ref, private):
+        """Copy a ref and its objects from a local repository to a private ref."""
+        result = self.run(
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--no-recurse-submodules",
+            "--refmap=",
+            str(source),
+            f"+{ref}:{private}",
+            check=False,
+            timeout=600,
+        )
+        if result.returncode:
+            raise ValueError("Could not copy the batch commit into this repository")
 
     def tree(self, sha):
         return self.run("rev-parse", "--verify", f"{sha}^{{tree}}").stdout.strip()

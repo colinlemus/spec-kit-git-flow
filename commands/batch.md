@@ -1,0 +1,40 @@
+---
+description: Test several finished tasks once as one result and publish it as a batch branch.
+---
+
+Only proceed when the owner names the tasks and confirms that their code was
+reviewed and may run on this machine: the test command runs the batch's code as
+the operator's user account, and this is not a sandbox.
+
+From the consuming repository root, run
+`python3 -B .specify/extensions/git-flow/git_flow.py batch KEY` with one or more
+task keys, such as `batch 001:T001 001:T002`. Never drop a refused key to retry
+the others without asking.
+
+The test command comes only from the `batch` key of `.specify/git-flow.json` on
+reviewed main; without it, batch refuses. Each task must be open, unchecked on
+its branch and have pushed work that is not on main, and every blocker must be
+Done or in the same batch. A task branch must not contain another open task that
+is not in the batch.
+
+Batch merges the task branches, blockers first, onto freshly fetched main in a
+temporary repository, runs the test command once on that exact commit and, if it
+passes, publishes in this order: a record in `refs/notes/git-flow-batch`, the
+branch `batch/ID` and a `review` note on each task tip. It needs a Git committer
+identity and push access to the remote. It never merges to main, checks a box,
+force-pushes, moves a published batch branch or changes the operator's checkout.
+
+A conflict, a failed or slow test, or a main or task branch that moved during
+the run publishes nothing. Fix a conflict or failure on the task branch. If the
+run was interrupted or a push was rejected, report it and rerun the same command:
+it finishes what is left and does not repeat a test that is already recorded for
+the same commit and settings.
+
+Batch does not contact a host. With `github` or `gitlab` configured, open one PR
+or MR by hand from the batch branch to main, ask for a merge commit and use no
+closing keyword. Otherwise a person merges the batch after review with the
+printed command. If main moved since the test, run batch again instead. After
+the merge, run sync with the same keys.
+
+Report the tasks, the main commit and batch commit, the test result and the
+printed next step. Do not copy test output into a PR, MR or issue.

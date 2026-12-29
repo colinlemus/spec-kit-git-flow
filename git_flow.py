@@ -13,9 +13,10 @@ from dataclasses import asdict
 from pathlib import Path
 
 from spec_kit_git_flow import gitlab, tracker
+from spec_kit_git_flow.batch import built, check_commit, digest, ordered
 from spec_kit_git_flow.catalog import branch, catalog, validate
 from spec_kit_git_flow.config import PATH, Config, load, parse
-from spec_kit_git_flow.git import Git, batch_branch
+from spec_kit_git_flow.git import Git, Record, batch_branch
 from spec_kit_git_flow.github.board import Board, status_options
 from spec_kit_git_flow.github.client import Client
 from spec_kit_git_flow.github.issues import GitHubBoard, GitHubHost, issues
@@ -654,13 +655,18 @@ def _reconcile_selected(host, client, board, main, known, statuses, selected, ro
     tracker.reconcile(host, board, selected, known, statuses, stages)
 
 
-def sync(root, key=None, *more):
-    keys = [key, *more] if more or key is not None else []
+def _check_keys(keys):
+    """Refuse malformed or repeated task keys."""
     for number, key in enumerate(keys):
         if not KEY.fullmatch(key):
             raise ValueError("Expected a task key like 001:T001")
         if key in keys[:number]:
             raise ValueError(f"Repeated task key {key}")
+
+
+def sync(root, key=None, *more):
+    keys = [key, *more] if more or key is not None else []
+    _check_keys(keys)
     settings = load(root)
     git = Git(root, settings.remote, settings.main)
     with git.snapshot() as (specs, text, sha):
@@ -812,6 +818,109 @@ def review(root, key, implemented=False):
             print(f"{key} is already in review at {tip[:12]}")
 
 
+def _batch_tips(git, tasks, sha, keys):
+    """Return each task's branch and pushed tip in merge order, or refuse them all."""
+    done = {task.key for task in tasks if task.done}
+    selected, pushed = [], {}
+    for key in keys:
+        task, pushed[key] = _reviewable(git, tasks, sha, key)
+        pending = [k for k in task.dependencies if k not in done and k not in keys]
+        if pending:
+            raise ValueError(
+                f"{key} is blocked by {', '.join(pending)}; a blocker must be Done "
+                "or in the same batch"
+            )
+        selected.append(task)
+    branches = git.task_branches()
+    others = {branch(t.key) for t in tasks if not t.done and t.key not in keys}
+    tips = {branch(task.key): pushed[task.key] for task in ordered(selected)}
+    for name, tip in tips.items():
+        work = git.commits(tip, sha)
+        held = sorted(other for other in others if branches.get(other) in work)
+        if held:
+            raise ValueError(
+                f"{name} contains {', '.join(held)}, which is open and not in the batch"
+            )
+    return tips
+
+
+def _require_same_boxes(git, tasks, commit):
+    """Refuse a batch whose tasks.md files check or uncheck a task."""
+    with git.specs(commit, "the batch") as specs:
+        merged = catalog(specs)
+        validate(merged)
+    before = {task.key for task in tasks if task.done}
+    changed = sorted(before ^ {task.key for task in merged if task.done})
+    if changed:
+        raise ValueError(
+            f"The batch changes the checkbox of {', '.join(changed)}; "
+            "restore it on the task branch"
+        )
+
+
+def _require_unmoved(git, sha, tips):
+    """Fetch again and refuse to publish if main or a task tip moved."""
+    current = {git.main: git.fetch(), **git.task_branches()}
+    for name, tip in {git.main: sha, **tips}.items():
+        if current.get(name) != tip:
+            raise ValueError(f"{name} moved; nothing was published. Rerun batch")
+
+
+def _publish_batch(git, commit, tips, tested):
+    """Publish the record, the batch branch and the review notes still missing."""
+    name = batch_branch(commit)
+    existing = git.batch_branches().get(name)
+    if existing not in (None, commit):
+        raise ValueError(
+            f"{name} already exists at another commit; nothing was published"
+        )
+    git.record_batch(commit, tips, tested)
+    if existing is None:
+        git.push_branch(name, commit)
+    for tip in tips.values():
+        git.add_review(tip)
+    return name
+
+
+def batch(root, *keys):
+    """Test several finished tasks once as one commit and publish it for review."""
+    if not keys:
+        raise ValueError("Expected a task key like 001:T001")
+    _check_keys(keys)
+    with fetched(root) as (git, tasks, sha, reviewed):
+        settings = reviewed.batch
+        if settings is None:
+            raise ValueError(f"No batch.test on reviewed {git.main}; add it to {PATH}")
+        if len(keys) > settings.limit:
+            raise ValueError(f"A batch may hold at most {settings.limit} tasks")
+        tips = _batch_tips(git, tasks, sha, keys)
+        with built(git, sha, tips) as commit:
+            _require_same_boxes(git, tasks, commit)
+            tested = digest(settings)
+            print(
+                f"Batch {commit[:12]} on {git.main} {sha[:12]}: {', '.join(tips)}",
+                flush=True,
+            )
+            if git.records().get(commit) == Record(tips, tested):
+                print("Already tested with these settings; not testing again")
+            elif reason := check_commit(git, settings, commit, sha):
+                raise ValueError(f"{reason}; nothing was published")
+            _require_unmoved(git, sha, tips)
+            name = _publish_batch(git, commit, tips, tested)
+    print(f"{name} → {reviewed.statuses[REVIEW]}, tested on {git.main} {sha[:12]}")
+    if reviewed.github is not None or reviewed.gitlab is not None:
+        print(
+            f"Open one PR or MR by hand from {name} to {git.main}. Ask for a merge "
+            f"commit, and for a new batch if {git.main} has moved."
+        )
+        return
+    print(
+        f"After review, on an up-to-date {git.main}: git fetch {git.remote} && "
+        f"git merge --no-ff {git.remote}/{name}"
+    )
+    print(f"If {git.main} has moved since the test, run batch again instead.")
+
+
 def parser():
     """Return the command-line parser."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -853,6 +962,9 @@ def parser():
         "key", nargs="*", help="merged or checked tasks, e.g. 001:T001 001:T002"
     )
     commands.add_parser(
+        "batch", help="test several finished tasks once and publish them together"
+    ).add_argument("key", nargs="+", help="pushed tasks, e.g. 001:T001 001:T002")
+    commands.add_parser(
         "status", help="report each open task's status from the remote"
     ).add_argument("--json", action="store_true", help="print every task as JSON")
     request = commands.add_parser(
@@ -884,6 +996,9 @@ def main():
             if not args.key and len(sys.argv) != 2:
                 command_line.error("sync requires task keys or no arguments")
             sync(root, *(args.key or [None]))
+            return
+        if args.command == "batch":
+            batch(root, *args.key)
             return
         if args.command == "status":
             status(root, as_json=args.json)

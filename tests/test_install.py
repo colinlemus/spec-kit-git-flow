@@ -17,6 +17,7 @@ COMMANDS = {
     "sync": "sync",
     "status": "status",
     "review": "review KEY",
+    "batch": "batch KEY",
     "implement": "review KEY --implemented",
 }
 

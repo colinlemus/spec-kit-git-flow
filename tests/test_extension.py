@@ -109,7 +109,7 @@ class ExtensionTests(unittest.TestCase):
             a for a in parser._actions if isinstance(a, argparse._SubParsersAction)
         )
         helped = {a.dest: a.help for a in commands._choices_actions}
-        self.assertEqual(set(helped), {"setup", "publish", "sync", "status", "review"})
+        self.assertEqual(set(helped), {"setup", "publish", "sync", "batch", "status", "review"})
         options = set()
         for name, command in commands.choices.items():
             self.assertTrue(helped[name], name)
