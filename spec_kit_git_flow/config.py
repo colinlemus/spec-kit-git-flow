@@ -28,7 +28,14 @@ _KEYS = {
 _BATCH_KEYS = {"test", "limit", "timeout", "env"}
 _VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _WORDS = re.compile(r"[A-Z]+")
-_AGENT_NAMES = {"SSH_AUTH_SOCK", "SSH_AGENT_PID", "SSH_ASKPASS"}
+_CREDENTIAL_NAMES = {
+    "SSH_AUTH_SOCK",
+    "SSH_AGENT_PID",
+    "SSH_ASKPASS",
+    "SSHPASS",
+    "PGPASSWORD",
+    "MYSQL_PWD",
+}
 _CREDENTIAL_WORDS = {
     "AUTH",
     "TOKEN",
@@ -39,6 +46,7 @@ _CREDENTIAL_WORDS = {
     "CREDENTIAL",
     "CREDENTIALS",
     "PAT",
+    "APIKEY",
 }
 _CREDENTIAL_PAIRS = {("API", "KEY"), ("ACCESS", "KEY"), ("PRIVATE", "KEY")}
 
@@ -165,7 +173,7 @@ def _credential(name):
     upper = name.upper()
     words = _WORDS.findall(upper)
     return (
-        upper in _AGENT_NAMES
+        upper in _CREDENTIAL_NAMES
         or upper.startswith("GIT_")
         or not _CREDENTIAL_WORDS.isdisjoint(words)
         or not _CREDENTIAL_PAIRS.isdisjoint(pairwise(words))

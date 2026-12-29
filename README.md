@@ -164,7 +164,7 @@ The `batch` key names the command that tests several task branches merged togeth
 
 The command gets no input. Its environment holds only `PATH`, `LANG`, `LC_ALL`, `LC_CTYPE` and `TMPDIR` where set, Git settings that skip system and global configuration and prompts, an empty `HOME`, and the variables named in `env`. Values come from your environment and are never stored, recorded or printed by Git Flow; the command's own output goes to your terminal. A listed name that is not set is reported and skipped.
 
-Names known to carry credentials are refused, in any case: `SSH_AUTH_SOCK`, `SSH_AGENT_PID`, `SSH_ASKPASS`, every `GIT_*`, and names containing the word AUTH, TOKEN, SECRET, PASSWORD, PASSWD, PASSPHRASE, CREDENTIAL, CREDENTIALS or PAT, or API_KEY, ACCESS_KEY or PRIVATE_KEY. No list can recognize every secret, so check each name when you review the setting.
+Names known to carry credentials are refused, in any case: `SSH_AUTH_SOCK`, `SSH_AGENT_PID`, `SSH_ASKPASS`, `SSHPASS`, `PGPASSWORD`, `MYSQL_PWD`, every `GIT_*`, and names containing the word AUTH, TOKEN, SECRET, PASSWORD, PASSWD, PASSPHRASE, CREDENTIAL, CREDENTIALS, PAT or APIKEY, or API_KEY, ACCESS_KEY or PRIVATE_KEY. No list can recognize every secret, so check each name when you review the setting.
 
 **This is not a sandbox.** Test code runs as your user account and can open your files by absolute path, use the network and start programs. Listing `HOME`, or another variable that leads to credential files, lets test code find and read what is there, such as SSH keys and saved logins. Approve such a setting only if you accept that for every task you batch.
 

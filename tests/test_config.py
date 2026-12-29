@@ -296,6 +296,10 @@ class BatchTests(unittest.TestCase):
             "API_KEY_FILE",
             "AWS_ACCESS_KEY_ID",
             "SSH_PRIVATE_KEY",
+            "PGPASSWORD",
+            "MYSQL_PWD",
+            "SSHPASS",
+            "OPENAI_APIKEY",
         ):
             for spelled in (name, name.lower(), name.title()):
                 with self.subTest(name=spelled):
