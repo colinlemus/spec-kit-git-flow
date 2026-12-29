@@ -51,11 +51,18 @@ earlier batches. If batch refuses that checkout, report the reason and the path.
 Delete that directory only when the owner agrees and no batch is running, and
 never clean, reset or repair it to get past a refusal.
 
-Batch does not contact a host. With `github` or `gitlab` configured, open one PR
-or MR by hand from the batch branch to main, ask for a merge commit and use no
-closing keyword. Otherwise a person merges the batch after review with the
-printed command. If main moved since the test, run batch again instead. After
-the merge, run sync with the same keys.
+With `github` or `gitlab` configured on reviewed main, batch needs the same host
+permissions as sync, and each task needs one open task issue. It opens or reuses
+one non-draft PR or MR from the batch branch to main, after pushing the branch
+and before the `review` notes; `auto_review` is not needed. Confirm owner
+authorization for publication first. Leave a draft, closed or duplicate review
+alone and report it. If batch says that the PR or MR may have been opened, stop
+and have a person check the host before running the same command again.
+
+A person reviews and merges the batch with a merge commit: on the host, or with
+the printed command in a Git-only repository. If main moved since the test,
+discard the batch and run batch again instead. After the merge, run sync with
+the same keys.
 
 Report the tasks, the main commit and batch commit, the test result and the
 printed next step. Do not copy test output into a PR, MR or issue.
