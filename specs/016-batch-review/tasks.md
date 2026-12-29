@@ -92,7 +92,7 @@ one tested batch branch with a named merge commit per task.
 **Independent Test**: Run two batches whose check saves a file in its Git
 directory; the second run finds it.
 
-- [ ] T008 [US6] Reuse one test checkout between batches when reviewed settings allow it (depends on T004).
+- [x] T008 [US6] Reuse one test checkout between batches when reviewed settings allow it (depends on T004).
   Test in tests/test_batch_checkout.py every reused-checkout case of the plan's
   second experiment, plus a changed ignore rule, a crash during preparation, a
   deleted checkout, two clones with separate checkouts, and a new test run after
