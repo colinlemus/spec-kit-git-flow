@@ -1,4 +1,4 @@
-"""Host-neutral Git access: fetch reviewed main and create or delete task branches."""
+"""Host-neutral Git access: reviewed main, task and batch branches, and notes."""
 
 import io
 import os
@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tarfile
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -14,7 +15,10 @@ from .config import PATH
 
 SHA = re.compile(r"[0-9a-f]{40}")
 TASK = re.compile(r"task/[0-9]{3,}-[A-Z][0-9]{2,}")
+BATCH = re.compile(r"batch/[0-9a-f]{12}")
+DIGEST = re.compile(r"[0-9a-f]{64}")
 NOTES = "refs/notes/git-flow"
+RECORDS = "refs/notes/git-flow-batch"
 VERSION = re.compile(rb"git version ([0-9]+)\.([0-9]+)")
 PUSH = ("push", "--quiet", "--no-follow-tags", "--no-recurse-submodules")
 
@@ -22,6 +26,47 @@ PUSH = ("push", "--quiet", "--no-follow-tags", "--no-recurse-submodules")
 def reviewed(note):
     """Return whether a note has a line that is exactly review."""
     return "review" in note.splitlines()
+
+
+@dataclass(frozen=True)
+class Record:
+    """A tested batch: its task branches with their tips and the test's digest."""
+
+    tips: dict[str, str]
+    tested: str
+
+
+def batch_branch(commit):
+    """Return the name of the branch that publishes a batch commit."""
+    return f"batch/{commit[:12]}"
+
+
+def _valid_record(tips, tested):
+    return (
+        bool(tips)
+        and all(TASK.fullmatch(n) and SHA.fullmatch(t) for n, t in tips.items())
+        and DIGEST.fullmatch(tested) is not None
+    )
+
+
+def parse_record(note):
+    """Return the Record in a batch note, or None when it is malformed.
+
+    Lines other than "task BRANCH TIP" and "tested DIGEST" are ignored.
+    """
+    tips, tested = {}, []
+    for line in note.splitlines():
+        word, _, rest = line.partition(" ")
+        if word == "tested":
+            tested.append(rest)
+        elif word == "task":
+            name, _, tip = rest.partition(" ")
+            if name in tips:
+                return None
+            tips[name] = tip
+    if len(tested) != 1 or not _valid_record(tips, tested[0]):
+        return None
+    return Record(tips, tested[0])
 
 
 def _review_ref(ref, tip):
@@ -76,7 +121,7 @@ class Git:
         return result.stdout.decode().strip()
 
     def fetch(self):
-        """Fetch main, task branches and notes into refs/git-flow/<remote>/.
+        """Fetch main, task and batch branches and notes into refs/git-flow/<remote>/.
 
         A shallow clone is deepened, since stages need main's full history.
         """
@@ -95,6 +140,7 @@ class Git:
             self.remote,
             f"+refs/heads/{self.main}:{self.refs}/heads/{self.main}",
             f"+refs/heads/task/*:{self.refs}/heads/task/*",
+            f"+refs/heads/batch/*:{self.refs}/heads/batch/*",
             f"+refs/notes/git-flow*:{self.refs}/notes/git-flow*",
             check=False,
             timeout=600 if shallow else 120,
@@ -132,9 +178,15 @@ class Git:
         )
 
     def task_branches(self):
+        return self._branches("task/")
+
+    def batch_branches(self):
+        return self._branches("batch/")
+
+    def _branches(self, kind):
         prefix = f"{self.refs}/heads/"
         rows = self.run(
-            "for-each-ref", "--format=%(objectname) %(refname)", prefix + "task/"
+            "for-each-ref", "--format=%(objectname) %(refname)", prefix + kind
         )
         branches = {}
         for line in rows.stdout.decode().splitlines():
@@ -193,12 +245,13 @@ class Git:
         self.run("update-ref", f"{self.refs}/heads/{name}", sha)
 
     def delete_branch(self, name, sha):
-        """Delete a task branch on the remote, leased to its fetched tip.
+        """Delete a task or batch branch on the remote, leased to its fetched tip.
 
         Returns False, without retrying, when the remote refuses: the branch
         moved after the fetch, or a hook or protection kept it.
         """
-        if not TASK.fullmatch(name) or not SHA.fullmatch(sha):
+        owned = TASK.fullmatch(name) or BATCH.fullmatch(name)
+        if not owned or not SHA.fullmatch(sha):
             raise ValueError(f"Refusing to delete {name!r}")
         ref = f"refs/heads/{name}"
         result = self.run(
@@ -241,9 +294,26 @@ class Git:
         count = self.run("rev-list", "--count", f"{base}..{tip}").stdout.decode()
         return int(count)
 
-    def notes(self):
-        """Map annotated commits to note blobs in the fetched git-flow notes."""
-        tip = self.resolve(f"{self.refs}/notes/git-flow")
+    def commits(self, sha):
+        """Return every commit reachable from a commit."""
+        return set(self.run("rev-list", sha, timeout=120).stdout.decode().split())
+
+    def tree(self, sha):
+        return self.run("rev-parse", "--verify", f"{sha}^{{tree}}").stdout.strip()
+
+    def landing(self, commit, main):
+        """Return the first commit of main's first-parent history that holds commit."""
+        rows = self.run("rev-list", "--first-parent", main, timeout=120)
+        chain = rows.stdout.decode().split()
+        if commit in chain:
+            return commit
+        rows = self.run("rev-list", "--ancestry-path", f"{commit}..{main}", timeout=120)
+        later = set(rows.stdout.decode().split())
+        return next(sha for sha in reversed(chain) if sha in later)
+
+    def notes(self, ref=NOTES):
+        """Map annotated commits to note blobs in fetched git-flow notes."""
+        tip = self.resolve(self._private(ref))
         if tip is None:
             return {}
         rows = self.run("ls-tree", "-r", "-z", tip).stdout.decode()
@@ -255,6 +325,68 @@ class Git:
             if len(parts) == 3 and parts[1] == "blob" and SHA.fullmatch(commit):
                 notes[commit] = parts[2]
         return notes
+
+    def _private(self, ref):
+        """Return where fetch keeps a notes ref."""
+        return f"{self.refs}/{ref.removeprefix('refs/')}"
+
+    def records(self, main=None):
+        """Map batch commits to valid records, only those landed on main if given.
+
+        A landed record counts only when main also holds every tip it names.
+        """
+        notes = self.notes(RECORDS)
+        on_main = self.commits(main) if notes and main else None
+        found = {}
+        for commit, blob in notes.items():
+            if on_main is not None and commit not in on_main:
+                continue
+            record = parse_record(self.note(blob))
+            if record is None:
+                continue
+            if on_main is None or on_main.issuperset(record.tips.values()):
+                found[commit] = record
+        return found
+
+    def record_batch(self, commit, tips, tested):
+        """Record a batch commit that passed its test, pushed under a lease.
+
+        Returns False without writing when the same record is already there.
+        """
+        if not SHA.fullmatch(commit) or not _valid_record(tips, tested):
+            raise ValueError("Refusing to record an invalid batch")
+        blob = self.notes(RECORDS).get(commit)
+        if blob and parse_record(self.note(blob)) == Record(tips, tested):
+            return False
+        lines = [f"task {name} {tip}" for name, tip in tips.items()]
+        text = "\n".join([*lines, f"tested {tested}"])
+        self._write_note(RECORDS, "batch", commit, text, "add", "--force")
+        return True
+
+    def _write_note(self, ref, command, sha, text, *how):
+        """Change one note of a fetched notes ref and push the ref under a lease."""
+        private = self._private(ref)
+        base = self.resolve(private) or ""
+        temp = f"{NOTES}-{command}-{os.getpid()}"
+        try:
+            self.run("update-ref", "-d", temp)
+            if base:
+                self.run("update-ref", temp, base)
+            self.run("notes", f"--ref={temp}", *how, "-m", text, sha)
+            head = self.resolve(temp)
+            result = self.run(
+                *PUSH,
+                f"--force-with-lease={ref}:{base}",
+                self.remote,
+                f"{head}:{ref}",
+                check=False,
+                timeout=120,
+            )
+            if result.returncode:
+                raise ValueError(f"notes push was rejected; rerun {command}")
+        finally:
+            self.run("update-ref", "-d", temp, check=False)
+        self.run("update-ref", private, head)
 
     def note(self, blob):
         return self.run("cat-file", "blob", blob).stdout.decode("utf-8", "replace")
@@ -302,28 +434,7 @@ class Git:
         notes = self.notes()
         if sha in notes and reviewed(self.note(notes[sha])):
             return False
-        private = f"{self.refs}/notes/git-flow"
-        base = self.resolve(private) or ""
-        temp = f"{NOTES}-review-{os.getpid()}"
-        try:
-            self.run("update-ref", "-d", temp)
-            if base:
-                self.run("update-ref", temp, base)
-            self.run("notes", f"--ref={temp}", "append", "-m", "review", sha)
-            head = self.resolve(temp)
-            result = self.run(
-                *PUSH,
-                f"--force-with-lease={NOTES}:{base}",
-                self.remote,
-                f"{head}:{NOTES}",
-                check=False,
-                timeout=120,
-            )
-            if result.returncode:
-                raise ValueError("notes push was rejected; rerun review")
-        finally:
-            self.run("update-ref", "-d", temp, check=False)
-        self.run("update-ref", private, head)
+        self._write_note(NOTES, "review", sha, "review", "append")
         return True
 
     def created(self, blob):
@@ -354,29 +465,5 @@ class Git:
                 "Set Git user.name and user.email; sync records new task branches "
                 f"in {NOTES}"
             )
-        private = f"{self.refs}/notes/git-flow"
-        base = self.resolve(private) or ""
-        temp = f"{NOTES}-sync-{os.getpid()}"
-        try:
-            self.run("update-ref", "-d", temp)
-            if base:
-                self.run("update-ref", temp, base)
-            self.run("notes", f"--ref={temp}", "append", "-m", "\n".join(lines), sha)
-            head = self.resolve(temp)
-            result = self.run(
-                "push",
-                "--quiet",
-                "--no-follow-tags",
-                "--no-recurse-submodules",
-                f"--force-with-lease={NOTES}:{base}",
-                self.remote,
-                f"{head}:{NOTES}",
-                check=False,
-                timeout=120,
-            )
-            if result.returncode:
-                raise ValueError("notes push was rejected; rerun sync")
-        finally:
-            self.run("update-ref", "-d", temp, check=False)
-        self.run("update-ref", private, head)
+        self._write_note(NOTES, "sync", sha, "\n".join(lines), "append")
         return True

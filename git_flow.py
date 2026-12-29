@@ -15,7 +15,7 @@ from pathlib import Path
 from spec_kit_git_flow import gitlab, tracker
 from spec_kit_git_flow.catalog import branch, catalog, validate
 from spec_kit_git_flow.config import PATH, Config, load, parse
-from spec_kit_git_flow.git import Git
+from spec_kit_git_flow.git import Git, batch_branch
 from spec_kit_git_flow.github.board import Board, status_options
 from spec_kit_git_flow.github.client import Client
 from spec_kit_git_flow.github.issues import GitHubBoard, GitHubHost, issues
@@ -519,21 +519,54 @@ def publish_branches(git, tasks, sha, exclude=()):
     print(f"{len(missing)} task branches created at {sha[:12]}")
 
 
+def _delete(git, label, name, tip):
+    """Delete one merged branch under a lease; warn and return False if refused."""
+    if git.delete_branch(name, tip):
+        print(f"{label} deleted (merged)", flush=True)
+        return True
+    print(
+        f"warning: could not delete {name}; it changed on {git.remote} "
+        "or was refused. The next sync tries again.",
+        file=sys.stderr,
+        flush=True,
+    )
+    return False
+
+
 def delete_merged(git, merged):
     """Delete each merged task branch under a lease; warn about refused ones."""
     deleted = 0
     for key, name, tip in merged:
-        if git.delete_branch(name, tip):
-            deleted += 1
-            print(f"{key} → {name} deleted (merged)", flush=True)
-        else:
+        deleted += _delete(git, f"{key} → {name}", name, tip)
+    print(f"{deleted} merged task branches deleted")
+
+
+def finish_batches(git, tasks, sha, keys=None):
+    """Delete landed batch branches; warn when main got other content than tested.
+
+    With keys, only batches holding one of them are checked, and a branch goes
+    only when the keys cover its whole batch. Without keys, a batch is checked
+    until its branch is gone and all its tasks are Done.
+    """
+    unfinished = {branch(task.key) for task in tasks if not task.done}
+    wanted = unfinished if keys is None else {branch(key) for key in keys}
+    branches = git.batch_branches()
+    for commit, record in git.records(sha).items():
+        name = batch_branch(commit)
+        tip = branches.get(name)
+        if wanted.isdisjoint(record.tips) and (keys is not None or tip is None):
+            continue
+        merge = git.landing(commit, sha)
+        if git.tree(merge) != git.tree(commit):
             print(
-                f"warning: could not delete {name}; it changed on {git.remote} "
-                "or was refused. The next sync tries again.",
+                f"warning: merge {merge[:12]} does not contain exactly the content "
+                f"tested as {name}; test {git.main} before checking its tasks",
                 file=sys.stderr,
                 flush=True,
             )
-    print(f"{deleted} merged task branches deleted")
+        covered = keys is None or wanted.issuperset(record.tips)
+        if tip is not None and covered and not git.ahead(sha, tip):
+            _delete(git, name, name, tip)
 
 
 def github_client(url):
@@ -655,6 +688,7 @@ def sync(root, key=None, *more):
                     host, client, board, git.main, known, statuses, selected, rows
                 )
             delete_merged(git, branches)
+            finish_batches(git, tasks, sha, keys)
             for row in rows:
                 print(f"Synced {row.key} at {sha} · Git: {row.status}")
             return
@@ -665,6 +699,7 @@ def sync(root, key=None, *more):
         publish_branches(git, tasks, sha, closed | merged)
         print_status(rows, statuses)
         delete_merged(git, branches)
+        finish_batches(git, tasks, sha)
         stages = {row.key: row.stage for row in rows}
         if host is not None:
             tracker.sync(host, board, tasks, statuses, stages, known=known)
