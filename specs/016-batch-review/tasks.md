@@ -16,7 +16,7 @@ later task needs.
 **Independent Test**: Sync two merged tasks by key, then again after one merge
 ticks both boxes.
 
-- [ ] T001 [US3] Accept several keys in sync and raise the version to 1.7.0.
+- [x] T001 [US3] Accept several keys in sync and raise the version to 1.7.0.
   Test in tests/test_scoped_sync.py and tests/test_scoped_hosts.py: two keys on
   Git, GitHub and GitLab; one bad key means no write at all; repeated keys are
   refused; one merge that ticks two boxes gives two Done tasks; one key behaves as
@@ -28,7 +28,7 @@ ticks both boxes.
 **Independent Test**: Merge a recorded batch into a local bare remote, delete a
 task branch by hand and run sync.
 
-- [ ] T002 [US2] Derive Ready for Testing from batch records and clean up merged batches (depends on T001).
+- [x] T002 [US2] Derive Ready for Testing from batch records and clean up merged batches (depends on T001).
   Test in tests/test_batch_state.py every row of the plan's experiment table with
   a real bare remote, plus a missing or malformed record, a refused delete, and
   the moved-main warning. Add record read and write, `batch/*` fetch and leased

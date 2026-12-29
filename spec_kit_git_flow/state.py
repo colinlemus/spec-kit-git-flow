@@ -53,7 +53,8 @@ def _merged(git, task, stage, main, branches, named):
     """Return whether deleting the task's branch loses no work and keeps its stage.
 
     Every commit on the branch must be on main, and the task must be Done, or
-    Ready through a merge subject on main that names the branch.
+    Ready through a merge subject on main or a landed batch record that names
+    the branch.
     """
     name = branch(task.key)
     tip = branches.get(name)
@@ -77,6 +78,7 @@ def derive_merged(git, tasks, main, statuses=None, *, key=None):
         tasks = [task for task in tasks if task.key == key]
     chain, subjects = git.history(main)
     named = {name for subject in subjects for name in _NAMED.findall(subject)}
+    named.update(name for record in git.records(main).values() for name in record.tips)
     branches = git.task_branches()
     notes = git.notes()
     labels = names(statuses)
