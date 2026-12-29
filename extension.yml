@@ -2,7 +2,7 @@ schema_version: "1.0"
 extension:
   id: git-flow
   name: Spec Kit Git Flow
-  version: "1.6.0"
+  version: "1.7.0"
   description: Publish Spec Kit tasks as Git branches on any remote and derive their status from Git; optionally mirror them to issues and a board on GitHub or GitLab.
   category: integration
   effect: read-write
@@ -31,7 +31,7 @@ provides:
       description: Validate the active checklist and prepare its publication PR or MR.
     - name: speckit.git-flow.sync
       file: commands/sync.md
-      description: Sync one merged or checked task by key, or publish branches and reconcile all tasks from reviewed main.
+      description: Sync merged or checked tasks by key, or publish branches and reconcile all tasks from reviewed main.
     - name: speckit.git-flow.status
       file: commands/status.md
       description: Report every open task's status and blockers from Git, read-only.

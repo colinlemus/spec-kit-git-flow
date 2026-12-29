@@ -593,19 +593,49 @@ def _merged_task(git, tasks, sha, statuses, key):
     return task, row, branches
 
 
-def sync(root, key=None):
-    if key is not None and not KEY.fullmatch(key):
-        raise ValueError("Expected a task key like 001:T001")
+def _selected(git, tasks, sha, reviewed, keys):
+    """Return the tasks, rows and deletable branches of keys; refuse any bad one."""
+    statuses = reviewed.statuses
+    selected, rows, merged = [], [], []
+    for key in keys:
+        task, row, branches = _merged_task(git, tasks, sha, statuses, key)
+        if reviewed.gitlab and row.stage == READY and row.status == statuses[DONE]:
+            raise ValueError("GitLab needs distinct ready and done statuses")
+        selected.append(task)
+        rows.append(row)
+        merged.extend(branches)
+    return selected, rows, merged
+
+
+def _reconcile_selected(host, client, board, main, known, statuses, selected, rows):
+    """Update only the selected tasks' issues and cards, once every one exists."""
+    for task in selected:
+        if task.key not in known:
+            raise ValueError(f"{task.key} needs an existing task issue; run full sync")
+    if host is None:
+        host = GitHubHost(client, main)
+        for task in selected:
+            board.load_item(known[task.key]["node"])
+        board = GitHubBoard(board)
+    stages = {row.key: row.stage for row in rows}
+    tracker.reconcile(host, board, selected, known, statuses, stages)
+
+
+def sync(root, key=None, *more):
+    keys = [key, *more] if more or key is not None else []
+    for number, key in enumerate(keys):
+        if not KEY.fullmatch(key):
+            raise ValueError("Expected a task key like 001:T001")
+        if key in keys[:number]:
+            raise ValueError(f"Repeated task key {key}")
     settings = load(root)
     git = Git(root, settings.remote, settings.main)
     with git.snapshot() as (specs, text, sha):
         reviewed = parse(text) if text is not None else Config()
         number, statuses = reviewed.github, reviewed.statuses
         tasks = _catalog(specs, reviewed)
-        if key is not None:
-            task, row, branches = _merged_task(git, tasks, sha, statuses, key)
-            if reviewed.gitlab and row.stage == READY and row.status == statuses[DONE]:
-                raise ValueError("GitLab needs distinct ready and done statuses")
+        if keys:
+            selected, rows, branches = _selected(git, tasks, sha, reviewed, keys)
         client = board = known = host = None
         if reviewed.gitlab is not None:
             client = gitlab_host(git.url())
@@ -619,17 +649,14 @@ def sync(root, key=None):
                 client = _github(git, reviewed)
                 board = Board(client, number, lifecycle=True, statuses=statuses)
                 known = issues(client)
-        if key is not None:
+        if keys:
             if known is not None:
-                if key not in known:
-                    raise ValueError(f"{key} needs an existing task issue; run full sync")
-                if host is None:
-                    host = GitHubHost(client, git.main)
-                    board.load_item(known[key]["node"])
-                    board = GitHubBoard(board)
-                tracker.reconcile(host, board, [task], known, statuses, {key: row.stage})
+                _reconcile_selected(
+                    host, client, board, git.main, known, statuses, selected, rows
+                )
             delete_merged(git, branches)
-            print(f"Synced {key} at {sha} · Git: {row.status}")
+            for row in rows:
+                print(f"Synced {row.key} at {sha} · Git: {row.status}")
             return
         closed = {k for k, issue in (known or {}).items() if issue["state"] == "closed"}
         print(f"Syncing {settings.remote}/{settings.main} at {sha[:12]}")
@@ -786,8 +813,10 @@ def parser():
         "publish", help="preview the active feature's tasks and branches offline"
     )
     commands.add_parser(
-        "sync", help="sync one finished task, or publish and reconcile the full catalog"
-    ).add_argument("key", nargs="?", help="merged or checked task, e.g. 001:T001")
+        "sync", help="sync finished tasks by key, or publish and reconcile everything"
+    ).add_argument(
+        "key", nargs="*", help="merged or checked tasks, e.g. 001:T001 001:T002"
+    )
     commands.add_parser(
         "status", help="report each open task's status from the remote"
     ).add_argument("--json", action="store_true", help="print every task as JSON")
@@ -817,9 +846,9 @@ def main():
             publish(root)
             return
         if args.command == "sync":
-            if args.key is None and len(sys.argv) != 2:
-                command_line.error("sync requires one task key or no arguments")
-            sync(root, args.key)
+            if not args.key and len(sys.argv) != 2:
+                command_line.error("sync requires task keys or no arguments")
+            sync(root, *(args.key or [None]))
             return
         if args.command == "status":
             status(root, as_json=args.json)
