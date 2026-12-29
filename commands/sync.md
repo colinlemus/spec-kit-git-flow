@@ -10,7 +10,8 @@ an invalid, unmerged or missing key to retry the others or in bulk: one bad key
 stops the run before any write.
 This path requires a merge or checked box on reviewed main for each task and,
 when hosted, an existing issue. It only reconciles those tasks and may delete
-only their eligible merged branches. Report each Git stage separately from any
+only their eligible merged branches and the branch of a merged batch whose
+tasks are all named. Report each Git stage separately from any
 card change. Repeat with the same keys after reviewed checklist acceptance for
 Done.
 
@@ -29,8 +30,10 @@ as `created task/NNN-TXXX` lines in `refs/notes/git-flow`, pushed under a
 lease, so it needs a Git committer identity (`user.name` and `user.email`).
 After the status, it deletes each task branch whose commits are all on main
 when the task is Done, or Ready for Testing through a merge commit that names
-the branch. It keeps branches with commits not on main, Backlog branches and
-Ready branches whose merge commit does not name them. Each delete is leased to
+the branch or a batch record in `refs/notes/git-flow-batch` that lists it. It
+keeps branches with commits not on main, Backlog branches and Ready branches
+that neither names. It also deletes the `batch/*` branch of each recorded batch
+whose commits are all on main. Each delete is leased to
 the fetched tip; a refused delete is a warning, is not retried, and the next
 sync tries again. `status` deletes nothing. Pushes never send tags or
 submodules. Never print remote URLs, reset task branches, or upload local
@@ -45,7 +48,8 @@ scope. With `gitlab`, only a Maintainer or Owner can sync, signed in with
 `glab auth login`. Sync creates no branch for a task whose issue is closed.
 
 Report the synced main commit, each status line, each deleted branch, any
-`checked on` or delete warning, any host or board warning and any failure,
+`checked on` or delete warning, any warning that main did not receive exactly
+the tested content of a batch (test main before checking its tasks), any host or board warning and any failure,
 including a rejected push. Run one sync at a time. Use a merge commit to merge
 task branches. Merge means Ready for Testing, not Done; check the box on main
 after verification. To reopen a merged task, push new commits to its branch
