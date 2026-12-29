@@ -1,4 +1,4 @@
-"""Single-task sync against a bare Git repository and offline host adapters."""
+"""Sync by key against a bare Git repository and offline host adapters."""
 
 import json
 from unittest.mock import Mock, patch
@@ -16,6 +16,8 @@ REF = "task/001-T001"
 CATALOG = TASKS.replace("T001 Open", "T001 Open (depends on T002)")
 GITHUB = {"github": {"project": 7}}
 GITLAB = {"gitlab": {"board": 7}}
+SECOND = "001:T003"
+BOTH = CATALOG.replace("[ ] T001", "[x] T001").replace("[ ] T003", "[x] T003")
 
 
 class ScopedHosts(Repository):
@@ -179,3 +181,93 @@ class ScopedHosts(Repository):
         self.assertIn("refs/heads/task/001-T003", self.remote_branches())
         self.assertIn(mark(KEY), client.row(2)["description"])
         self.assertEqual(client.links, {3: [(2, "is_blocked_by")]})
+
+    def configure_two(self, host, *, done=False):
+        self.configure(host)
+        self.merge(self.work("task/001-T003"), "Merge branch 'task/001-T003'")
+        if done:
+            config = self.root / PATH
+            config.write_text(json.dumps(host))
+            self.publish(BOTH)
+            config.write_text("{}")
+
+    def gitlab(self, *keys, labels=("Code Review",)):
+        client = GitLab()
+        for key in keys:
+            client.add(mark(key), labels=list(labels))
+        self.enterContext(patch.object(flow, "gitlab_host", return_value=client))
+        return client
+
+    def refused(self, client, writes, message, *keys):
+        before = self.remote_branches()
+        with self.assertRaisesRegex(ValueError, message):
+            flow.sync(self.root, *keys)
+        self.assertFalse(writes(client))
+        self.assertEqual(self.remote_branches(), before)
+
+    def test_github_moves_both_cards_and_reads_the_project_once(self):
+        self.configure_two(GITHUB)
+        cards = page(item("I1", "1"), item("I2", "1"), item("I3", "1"))
+        client = self.github(cards, updated("I1"), updated("I3"))
+        flow.sync(self.root, KEY, SECOND)
+        moves = client.graphql.call_args_list[1:]
+        self.assertEqual([m.kwargs["option"] for m in moves], ["3", "3"])
+        self.assertFalse(client.writes)
+        self.assertEqual(set(client.pull_reads), {REF, "task/001-T003"})
+        self.assertEqual(self.remote_branches(), {"refs/heads/main"})
+
+    def test_github_closes_both_issues_after_one_merge_checks_both(self):
+        self.configure_two(GITHUB, done=True)
+        cards = page(item("I1", "3"), item("I2", "1"), item("I3", "3"))
+        client = self.github(cards, updated("I1"), updated("I3"))
+        flow.sync(self.root, KEY, SECOND)
+        states = [issue["state"] for issue in client.data]
+        self.assertEqual(states, ["closed", "open", "closed"])
+        self.assertEqual(self.remote_branches(), {"refs/heads/main"})
+
+    def test_github_one_missing_card_or_issue_stops_both(self):
+        self.configure_two(GITHUB, done=True)
+        first = page(item("I1", "3"), cursor="more")
+        client = self.github(first, memberships(issue="I3"))
+        self.refused(client, lambda c: c.writes, "No card", KEY, SECOND)
+        client = self.github(page(item("I1", "3")))
+        client.data.pop()
+        self.refused(client, lambda c: c.writes, f"{SECOND} needs", KEY, SECOND)
+
+    def test_github_one_bad_key_never_contacts_the_host(self):
+        self.configure(GITHUB)
+        client = self.github()
+        for bad in (SECOND, "001:T999"):
+            with self.subTest(bad=bad):
+                self.refused(client, lambda c: c.writes, bad, KEY, bad)
+        client.graphql.assert_not_called()
+        client.pages.assert_not_called()
+
+    def test_gitlab_moves_then_closes_both_issues(self):
+        self.configure_two(GITLAB)
+        client = self.gitlab(KEY, "001:T002", SECOND)
+        flow.sync(self.root, KEY, SECOND)
+        self.assertEqual(client.row(1)["labels"], ["Ready for Testing"])
+        self.assertEqual(client.row(2)["labels"], ["Code Review"])
+        self.assertEqual(client.row(3)["labels"], ["Ready for Testing"])
+        self.assertEqual(self.remote_branches(), {"refs/heads/main"})
+        config = self.root / PATH
+        config.write_text(json.dumps(GITLAB))
+        self.publish(BOTH)
+        flow.sync(self.root, KEY, SECOND)
+        self.assertEqual(client.row(1)["state"], "closed")
+        self.assertEqual(client.row(2)["state"], "opened")
+        self.assertEqual(client.row(3)["state"], "closed")
+
+    def test_gitlab_one_missing_issue_or_bad_key_stops_both(self):
+        self.configure_two(GITLAB)
+        client = self.gitlab(KEY)
+        writes = GitLab.writes
+        self.refused(client, writes, f"{SECOND} needs", KEY, SECOND)
+        self.refused(client, writes, "001:T004 is not merged", KEY, "001:T004")
+        self.refused(client, writes, "001:T999 is not a task", KEY, "001:T999")
+
+    def test_gitlab_ambiguous_ready_name_stops_both(self):
+        self.configure_two({**GITLAB, "statuses": {"ready": "Done"}})
+        client = self.gitlab(KEY, "001:T002", SECOND)
+        self.refused(client, GitLab.writes, "distinct", "001:T002", SECOND)

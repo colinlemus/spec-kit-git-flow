@@ -1,15 +1,18 @@
 ---
-description: Sync one finished task by key or publish and reconcile the full catalog.
+description: Sync finished tasks by key or publish and reconcile the full catalog.
 ---
 
-For a single completed merge, confirm the exact task key and permission.
+For completed merges, confirm the exact task keys and permission.
 From the consuming repository root run
 `python3 -B .specify/extensions/git-flow/git_flow.py sync 001:T001`
-with the requested key. Never drop an invalid or missing key to retry in bulk.
-This path requires a merge or checked box on reviewed main and, when hosted,
-an existing issue. It only reconciles that task and may delete only its
-eligible merged branch. Report the Git stage separately from any card change.
-Repeat with that key after reviewed checklist acceptance for Done.
+with the requested key, or with several: `sync 001:T001 001:T002`. Never drop
+an invalid, unmerged or missing key to retry the others or in bulk: one bad key
+stops the run before any write.
+This path requires a merge or checked box on reviewed main for each task and,
+when hosted, an existing issue. It only reconciles those tasks and may delete
+only their eligible merged branches. Report each Git stage separately from any
+card change. Repeat with the same keys after reviewed checklist acceptance for
+Done.
 
 Use the following full sync only for a new spec, bulk changes or explicit repair.
 From the consuming repository root, confirm that the reviewed checklist has
