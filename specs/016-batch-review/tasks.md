@@ -40,7 +40,7 @@ task branch by hand and run sync.
 **Independent Test**: In a Git-only repository, batch two pushed tasks and find
 one tested batch branch with a named merge commit per task.
 
-- [ ] T003 [US1] Read reviewed batch settings and run the test command without credentials (depends on T001).
+- [x] T003 [US1] Read reviewed batch settings and run the test command without credentials (depends on T001).
   Test in tests/test_config.py and tests/test_batch_run.py: every invalid
   setting; every refused variable name; local edits ignored; exact environment,
   with planted token, agent and Git variables absent; listed, unset and `HOME`
