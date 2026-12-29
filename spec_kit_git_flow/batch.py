@@ -5,6 +5,7 @@ import json
 import os
 import re
 import signal
+import stat
 import subprocess
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -16,6 +17,7 @@ ISOLATED = {
     "GIT_CONFIG_GLOBAL": os.devnull,
     "GIT_TERMINAL_PROMPT": "0",
 }
+SAFE = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
 SHOWN = 5
 _IDENT = re.compile(rb"(.*) <(.*)> [0-9]+ [+-][0-9]+")
 
@@ -79,7 +81,7 @@ def digest(settings):
     shape = {
         "test": list(settings.test),
         "env": sorted(settings.env),
-        "reuse_checkout": False,
+        "reuse_checkout": settings.reuse_checkout,
     }
     return hashlib.sha256(json.dumps(shape, sort_keys=True).encode()).hexdigest()
 
@@ -97,7 +99,7 @@ def ordered(tasks):
 
 def _git(cwd, env, *args, check=True):
     result = subprocess.run(
-        ["git", *args],
+        ["git", *SAFE, *args],
         cwd=cwd,
         env=env,
         stdin=subprocess.DEVNULL,
@@ -110,22 +112,27 @@ def _git(cwd, env, *args, check=True):
     return result
 
 
+def _init(git, checkout, env):
+    """Create a repository that borrows the operator's objects, without a remote."""
+    objects = git.run("rev-parse", "--git-path", "objects").stdout
+    objects = (Path(git.root) / os.fsdecode(objects.removesuffix(b"\n"))).resolve()
+    _git(checkout.parent, env, "init", "--quiet", "--template=", str(checkout))
+    info = checkout / ".git/objects/info"
+    info.mkdir(exist_ok=True)
+    (info / "alternates").write_bytes(os.fsencode(objects) + b"\n")
+
+
 @contextmanager
 def _repository(git, commit):
     """Yield a throwaway checkout of commit, an empty home and an environment.
 
     It borrows the operator's objects and has no remote and no hooks.
     """
-    objects = git.run("rev-parse", "--git-path", "objects").stdout
-    objects = (Path(git.root) / os.fsdecode(objects.removesuffix(b"\n"))).resolve()
     with TemporaryDirectory(prefix="git-flow-batch-", ignore_cleanup_errors=True) as tmp:
         checkout, home = Path(tmp).resolve() / "checkout", Path(tmp).resolve() / "home"
         home.mkdir()
         env = environment((), home)
-        _git(tmp, env, "init", "--quiet", "--template=", str(checkout))
-        info = checkout / ".git/objects/info"
-        info.mkdir(exist_ok=True)
-        (info / "alternates").write_bytes(os.fsencode(objects) + b"\n")
+        _init(git, checkout, env)
         _git(checkout, env, "checkout", "--quiet", "--detach", commit)
         yield checkout, home, env
 
@@ -190,13 +197,164 @@ def built(git, main, tips):
         git.run("update-ref", "-d", ref, check=False)
 
 
+def checkout_path(git):
+    """Return where this clone's reused test checkout lives in the user's cache."""
+    common = git.run("rev-parse", "--git-common-dir").stdout.removesuffix(b"\n")
+    common = (Path(git.root) / os.fsdecode(common)).resolve()
+    cache = Path(os.environ.get("XDG_CACHE_HOME", ""))
+    if not cache.is_absolute():
+        cache = Path.home() / ".cache"
+    name = hashlib.sha256(os.fsencode(common)).hexdigest()
+    path = cache.resolve() / "spec-kit-git-flow/checkouts" / name
+    rows = git.run("worktree", "list", "--porcelain").stdout.splitlines()
+    trees = [
+        Path(os.fsdecode(row.removeprefix(b"worktree "))).resolve()
+        for row in rows
+        if row.startswith(b"worktree ")
+    ]
+    if any(path.is_relative_to(tree) for tree in (common, *trees)):
+        raise ValueError(
+            "The reused checkout must be outside the working tree; "
+            "set XDG_CACHE_HOME to another directory. Nothing was published"
+        )
+    return path
+
+
+def _private(path):
+    """Return whether path is a real directory only this user can enter."""
+    info = path.lstat()
+    return (
+        stat.S_ISDIR(info.st_mode)
+        and info.st_uid == os.getuid()
+        and not info.st_mode & 0o077
+    )
+
+
+@contextmanager
+def _locked(path):
+    """Hold the checkout's lock, which ends with this process, or refuse."""
+    import fcntl
+
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open(path.with_name(path.name + ".lock"), "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise ValueError(
+                f"Another batch is using {path}; nothing was published"
+            ) from None
+        yield
+
+
+def _remote_address(checkout, env):
+    """Return whether any configuration could give a remote name an address."""
+    found = _git(
+        checkout, env, "config", "--get-regexp", r"^(remote|url)\.", check=False
+    )
+    legacy = (checkout / ".git" / name for name in ("remotes", "branches"))
+    return found.returncode != 1 or any(
+        folder.is_dir() and any(folder.iterdir()) for folder in legacy
+    )
+
+
+def _unexpected(checkout, env, commit, index):
+    """Return what differs from a clean checkout of commit, or None.
+
+    Files are compared through a new index, since flags in the checkout's own
+    index can hide a change.
+    """
+    index.unlink(missing_ok=True)
+    fresh = {**env, "GIT_INDEX_FILE": str(index)}
+    if _git(checkout, fresh, "read-tree", commit, check=False).returncode:
+        return "its last commit is missing"
+    _git(checkout, fresh, "update-index", "--refresh", check=False)
+    untracked = ("ls-files", "--others", "--exclude-per-directory=.gitignore")
+    for what, command in (
+        ("changed", ("diff-files", "--name-only")),
+        ("untracked", untracked),
+    ):
+        names = _git(checkout, fresh, *command).stdout.decode("utf-8", "replace")
+        if names:
+            return f"{what} file {names.splitlines()[0]}"
+    staged = ("diff-index", "--cached", "--quiet", commit)
+    if _git(checkout, env, *staged, check=False).returncode:
+        return "staged change"
+    if _remote_address(checkout, env):
+        return "remote address in its Git configuration"
+    return None
+
+
+def _prepare(git, checkout, env, commit, main, index, new):
+    """Move the reused checkout to commit; return why it cannot be used, or None."""
+    if not _private(checkout.parent) or not _private(checkout):
+        return "not a private directory"
+    if (checkout / ".git").is_symlink() or not (checkout / ".git").is_dir():
+        return "its .git is not a directory"
+    held = f"{git.refs}/checkout"
+    if not new:
+        head = _git(checkout, env, "rev-parse", "--verify", "HEAD", check=False)
+        if head.stdout.decode().strip() != git.resolve(held):
+            return "HEAD moved"
+        if why := _unexpected(checkout, env, git.resolve(held), index):
+            return why
+    switch = ("checkout", "--quiet", "--detach", "--no-overwrite-ignore", commit)
+    if _git(checkout, env, *switch, check=False).returncode:
+        return "the batch could not be checked out over it"
+    if why := _unexpected(checkout, env, commit, index):
+        return why
+    git.run("update-ref", held, commit)
+    remote_main = f"refs/remotes/{git.remote}/{git.main}"
+    update = ("update-ref", "--no-deref", remote_main, main)
+    if _git(checkout, env, *update, check=False).returncode:
+        return f"{remote_main} could not be set"
+    return None
+
+
+@contextmanager
+def _reused(git, commit, main):
+    """Yield this clone's kept checkout at commit and an empty home, or refuse.
+
+    A refusal deletes nothing: files there may be the project's own.
+    """
+    checkout = checkout_path(git)
+    with _locked(checkout):
+        print(f"Test checkout, kept for the next batch: {checkout}", flush=True)
+        new = not os.path.lexists(checkout)
+        with TemporaryDirectory(
+            prefix="git-flow-batch-", ignore_cleanup_errors=True
+        ) as tmp:
+            home = Path(tmp) / "home"
+            home.mkdir()
+            env = environment((), home)
+            if new:
+                checkout.mkdir(mode=0o700)
+                _init(git, checkout, env)
+            env.update(GIT_DIR=str(checkout / ".git"), GIT_WORK_TREE=str(checkout))
+            index = Path(tmp) / "index"
+            if why := _prepare(git, checkout, env, commit, main, index, new):
+                raise ValueError(
+                    f"Refusing the reused checkout {checkout}: {why}; nothing was "
+                    "deleted or published. When no batch is running, delete that "
+                    "directory and run batch again"
+                )
+            yield checkout, home
+
+
+@contextmanager
+def _fresh(git, commit, main):
+    """Yield a throwaway checkout at commit and an empty home."""
+    with _repository(git, commit) as (checkout, home, env):
+        remote_main = f"refs/remotes/{git.remote}/{git.main}"
+        _git(checkout, env, "update-ref", remote_main, main)
+        yield checkout, home
+
+
 def check_commit(git, settings, commit, main):
     """Test the batch commit in its own checkout; return why it failed, or None.
 
     The checkout has the remote's main at the batch's main commit, but no
     remote, so fetch and push by remote name fail.
     """
-    with _repository(git, commit) as (checkout, home, env):
-        remote_main = f"refs/remotes/{git.remote}/{git.main}"
-        _git(checkout, env, "update-ref", remote_main, main)
+    opened = _reused if settings.reuse_checkout else _fresh
+    with opened(git, commit, main) as (checkout, home):
         return run_test(settings, checkout, home)

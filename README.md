@@ -75,7 +75,7 @@ A person then reviews and merges the batch branch with a merge commit. Without a
 
 Every task must be open, unblocked or blocked only by tasks in the same batch, and have pushed work that is not on main. Batch refuses all of them if one is not, if a task branch contains another open task that is not in the batch, if a branch changes a checkbox in `tasks.md`, or if the branches conflict: resolve a conflict on the task branch. A refusal, conflict or failed test publishes nothing.
 
-Rerunning the same command on the same main and task tips rebuilds the same commit, so an interrupted run finishes what is left without testing again. Changing the test command or the listed variable names causes a new test. Batch needs a Git committer identity. It never merges to main, checks a box, force-pushes or moves a published batch branch, and your checkout, branches and index stay as they are. Batch merge commits are unsigned, and submodules and Git LFS content are not fetched for the test.
+Rerunning the same command on the same main and task tips rebuilds the same commit, so an interrupted run finishes what is left without testing again. Changing the test command, the listed variable names or checkout reuse causes a new test. Batch needs a Git committer identity. It never merges to main, checks a box, force-pushes or moves a published batch branch, and your checkout, branches and index stay as they are. Batch merge commits are unsigned, and submodules and Git LFS content are not fetched for the test.
 
 ### Automatic review
 
@@ -186,12 +186,27 @@ The `batch` key names the command that [tests several task branches](#batch-seve
 | `limit` | `5` | The most tasks one batch may hold, 1 to 20. |
 | `timeout` | `1800` | Seconds before the command and every process in its group are killed, 1 to 86400. |
 | `env` | `[]` | Names of extra environment variables to pass. |
+| `reuse_checkout` | `false` | JSON boolean. `true` keeps one [test checkout](#reuse-the-test-checkout) between batches. |
 
 The command gets no input. Its environment holds only `PATH`, `LANG`, `LC_ALL`, `LC_CTYPE` and `TMPDIR` where set, Git settings that skip system and global configuration and prompts, an empty `HOME`, and the variables named in `env`. Values come from your environment and are never stored, recorded or printed by Git Flow; the command's own output goes to your terminal. A listed name that is not set is reported and skipped.
 
 Names known to carry credentials are refused, in any case: `SSH_AUTH_SOCK`, `SSH_AGENT_PID`, `SSH_ASKPASS`, `SSHPASS`, `PGPASSWORD`, `MYSQL_PWD`, every `GIT_*`, and names containing the word AUTH, TOKEN, SECRET, PASSWORD, PASSWD, PASSPHRASE, CREDENTIAL, CREDENTIALS, PAT or APIKEY, or API_KEY, ACCESS_KEY or PRIVATE_KEY. No list can recognize every secret, so check each name when you review the setting.
 
 **This is not a sandbox.** Test code runs as your user account and can open your files by absolute path, use the network and start programs. Listing `HOME`, or another variable that leads to credential files, lets test code find and read what is there, such as SSH keys and saved logins. Approve such a setting only if you accept that for every task you batch.
+
+### Reuse the test checkout
+
+By default each batch is tested in a new checkout that is deleted afterwards. If your checks are fast only with earlier build output, or keep results in the Git directory, set `"reuse_checkout": true` in `batch` on reviewed main. Changing it causes a new test run.
+
+**Location.** Each clone has one kept checkout, shared by its linked worktrees, in `${XDG_CACHE_HOME:-~/.cache}/spec-kit-git-flow/checkouts/`, in a directory only you can read. The command prints its path. It must be outside your working tree. It is an ordinary checkout with its own `.git` directory, no remote and the remote's main at the batch's main commit, and it borrows your clone's objects.
+
+**What is kept.** Before each test the checkout is at the exact batch commit with no changed, staged or untracked file. Files that your `.gitignore` files ignore and your own files in its `.git` directory stay from earlier batches.
+
+**Refusals.** One batch uses it at a time; a second one stops at once. Batch also refuses, and deletes nothing, if it finds a changed or untracked file, a moved HEAD, a remote address, an ignored file that the batch now tracks or a preparation that was interrupted. The message gives the reason and the path.
+
+**Removal.** Git Flow never deletes the checkout. When no batch is running, delete the directory it printed; the next batch creates a new one.
+
+**Trust.** A kept checkout carries state from earlier batches, including ones that failed or were never merged, and test code can change anything in it, ignored files and Git configuration included. Turn reuse on only if your checks handle stale state.
 
 ## Statuses and your existing workflow
 
