@@ -16,7 +16,7 @@ later task needs.
 **Independent Test**: Sync two merged tasks by key, then again after one merge
 ticks both boxes.
 
-- [ ] T001 [US3] Accept several keys in sync and raise the version to 1.7.0.
+- [x] T001 [US3] Accept several keys in sync and raise the version to 1.7.0.
   Test in tests/test_scoped_sync.py and tests/test_scoped_hosts.py: two keys on
   Git, GitHub and GitLab; one bad key means no write at all; repeated keys are
   refused; one merge that ticks two boxes gives two Done tasks; one key behaves as
