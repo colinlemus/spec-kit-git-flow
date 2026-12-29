@@ -30,6 +30,13 @@ run was interrupted or a push was rejected, report it and rerun the same command
 it finishes what is left and does not repeat a test that is already recorded for
 the same commit and settings.
 
+If the test fails and the owner wants to know which task breaks it, run the same
+command with `--isolate`. It tests main and then smaller groups, at most four
+more runs for five tasks, names the first task that breaks the batch and prints
+a command for the rest. It publishes nothing after a failure and never drops a
+task: ask the owner before running the printed command. If main itself fails, no
+task is blamed.
+
 With `"reuse_checkout": true`, tests run in one kept checkout per clone, whose
 path the command prints. It carries ignored files and Git directory files from
 earlier batches. If batch refuses that checkout, report the reason and the path.

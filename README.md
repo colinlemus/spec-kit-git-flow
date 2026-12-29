@@ -75,6 +75,8 @@ A person then reviews and merges the batch branch with a merge commit. Without a
 
 Every task must be open, unblocked or blocked only by tasks in the same batch, and have pushed work that is not on main. Batch refuses all of them if one is not, if a task branch contains another open task that is not in the batch, if a branch changes a checkbox in `tasks.md`, or if the branches conflict: resolve a conflict on the task branch. A refusal, conflict or failed test publishes nothing.
 
+Add `--isolate` to find the task that breaks a failed batch. It tests main alone, then smaller starts of the batch, and names the first task that makes the test fail: at most four more test runs for five tasks. It also prints a `batch` command for the rest, leaving out every task that needs the named one. If main itself fails, it says so and blames no task. A failed batch publishes nothing, and no task is dropped for you. A test that fails at random can name the wrong task.
+
 Rerunning the same command on the same main and task tips rebuilds the same commit, so an interrupted run finishes what is left without testing again. Changing the test command, the listed variable names or checkout reuse causes a new test. Batch needs a Git committer identity. It never merges to main, checks a box, force-pushes or moves a published batch branch, and your checkout, branches and index stay as they are. Batch merge commits are unsigned, and submodules and Git LFS content are not fetched for the test.
 
 ### Automatic review
@@ -266,6 +268,7 @@ python3 -B "$flow" status
 python3 -B "$flow" status --json
 python3 -B "$flow" review 002:T001
 python3 -B "$flow" batch 002:T001 002:T002
+python3 -B "$flow" batch --isolate 002:T001 002:T002
 ```
 
 Every command and flag has `--help`, for example `python3 -B "$flow" setup --help`. A runtime error prints one `error: …` line and exits with status 1; an invalid argument prints the usage and exits with status 2.

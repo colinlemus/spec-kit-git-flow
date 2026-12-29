@@ -160,7 +160,7 @@ class PublishTests(BatchCase):
             patch.object(flow, "batch") as command,
         ):
             flow.main()
-        command.assert_called_once_with(self.root, ONE, TWO)
+        command.assert_called_once_with(self.root, ONE, TWO, isolate=False)
 
     def test_a_host_gets_no_call_and_the_review_is_opened_by_hand(self):
         self.task(ONE)

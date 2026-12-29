@@ -13,7 +13,13 @@ from dataclasses import asdict
 from pathlib import Path
 
 from spec_kit_git_flow import gitlab, tracker
-from spec_kit_git_flow.batch import built, check_commit, digest, ordered
+from spec_kit_git_flow.batch import (
+    built,
+    check_commit,
+    digest,
+    first_breaking,
+    ordered,
+)
 from spec_kit_git_flow.catalog import branch, catalog, validate
 from spec_kit_git_flow.config import PATH, Config, load, parse
 from spec_kit_git_flow.git import Git, Record, batch_branch
@@ -844,6 +850,35 @@ def _batch_tips(git, tasks, sha, keys):
     return tips
 
 
+def _without(git, tasks, sha, keys, tips, culprit):
+    """Return keys without the culprit and every task that needs or contains it."""
+    needs = {task.key: set(task.dependencies) for task in tasks if task.key in keys}
+    for key in keys:
+        work = git.commits(tips[branch(key)], sha)
+        needs[key].update(k for k in keys if k != key and tips[branch(k)] in work)
+    dropped = {culprit}
+    while more := {k for k in keys if k not in dropped and needs[k] & dropped}:
+        dropped |= more
+    return [key for key in keys if key not in dropped]
+
+
+def _failed(git, settings, tasks, sha, keys, tips, commit, reason, isolate):
+    """Return the error for a failed batch, naming the breaking task if asked."""
+    if not isolate:
+        hint = ". Add --isolate to find the task that breaks it"
+        return f"{reason}; nothing was published{hint if len(keys) > 1 else ''}"
+    print(f"The batch failed: {reason}. Looking for the task", flush=True)
+    name = first_breaking(git, settings, commit, sha, tips)
+    culprit = next(key for key in keys if branch(key) == name)
+    text = (
+        f"{reason}; nothing was published. {culprit} is the first task that breaks it"
+    )
+    rest = _without(git, tasks, sha, keys, tips, culprit)
+    if not rest:
+        return text
+    return f"{text}. To test the rest without it: batch {' '.join(rest)}"
+
+
 def _require_same_boxes(git, tasks, commit):
     """Refuse a batch whose tasks.md files check or uncheck a task."""
     with git.specs(commit, "the batch") as specs:
@@ -882,7 +917,7 @@ def _publish_batch(git, commit, tips, tested):
     return name
 
 
-def batch(root, *keys):
+def batch(root, *keys, isolate=False):
     """Test several finished tasks once as one commit and publish it for review."""
     if not keys:
         raise ValueError("Expected a task key like 001:T001")
@@ -904,7 +939,11 @@ def batch(root, *keys):
             if git.records().get(commit) == Record(tips, tested):
                 print("Already tested with these settings; not testing again")
             elif reason := check_commit(git, settings, commit, sha):
-                raise ValueError(f"{reason}; nothing was published")
+                raise ValueError(
+                    _failed(
+                        git, settings, tasks, sha, keys, tips, commit, reason, isolate
+                    )
+                )
             _require_unmoved(git, sha, tips)
             name = _publish_batch(git, commit, tips, tested)
     print(f"{name} → {reviewed.statuses[REVIEW]}, tested on {git.main} {sha[:12]}")
@@ -961,9 +1000,17 @@ def parser():
     ).add_argument(
         "key", nargs="*", help="merged or checked tasks, e.g. 001:T001 001:T002"
     )
-    commands.add_parser(
+    combine = commands.add_parser(
         "batch", help="test several finished tasks once and publish them together"
-    ).add_argument("key", nargs="+", help="pushed tasks, e.g. 001:T001 001:T002")
+    )
+    combine.add_argument(
+        "key", nargs="+", help="pushed tasks, e.g. 001:T001 001:T002"
+    )
+    combine.add_argument(
+        "--isolate",
+        action="store_true",
+        help="after a failed test, retest smaller groups to name the breaking task",
+    )
     commands.add_parser(
         "status", help="report each open task's status from the remote"
     ).add_argument("--json", action="store_true", help="print every task as JSON")
@@ -998,7 +1045,7 @@ def main():
             sync(root, *(args.key or [None]))
             return
         if args.command == "batch":
-            batch(root, *args.key)
+            batch(root, *args.key, isolate=args.isolate)
             return
         if args.command == "status":
             status(root, as_json=args.json)
