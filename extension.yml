@@ -40,7 +40,7 @@ provides:
       description: Mark a pushed task tip for Code Review and optionally open or reuse a PR or MR.
     - name: speckit.git-flow.batch
       file: commands/batch.md
-      description: Test several finished tasks once as one result and publish it as a batch branch.
+      description: Test several finished tasks once as one result and publish it as a batch branch, or discard an unmerged batch.
     - name: speckit.git-flow.implement
       file: commands/implement.md
       description: Request review after one verified task is complete and pushed, if authorized and enabled.

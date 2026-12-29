@@ -1,5 +1,5 @@
 ---
-description: Test several finished tasks once as one result and publish it as a batch branch.
+description: Test several finished tasks once as one result and publish it as a batch branch, or discard one.
 ---
 
 Only proceed when the owner names the tasks and confirms that their code was
@@ -36,6 +36,14 @@ more runs for five tasks, names the first task that breaks the batch and prints
 a command for the rest. It publishes nothing after a failure and never drops a
 task: ask the owner before running the printed command. If main itself fails, no
 task is blamed.
+
+Batch refuses a task that another unmerged batch holds. It names that batch and
+says whether it is stale: main or one of its task branches moved. If the owner
+wants to replace or abandon it, run
+`python3 -B .specify/extensions/git-flow/git_flow.py batch --discard batch/ID`.
+This deletes only that branch, and refuses if it holds commits that exist
+nowhere else or has no batch record. Never delete the branch another way to get
+past a refusal. An open PR or MR for it is left for a person to close.
 
 With `"reuse_checkout": true`, tests run in one kept checkout per clone, whose
 path the command prints. It carries ignored files and Git directory files from

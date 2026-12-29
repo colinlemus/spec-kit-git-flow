@@ -302,10 +302,10 @@ class Git:
         count = self.run("rev-list", "--count", f"{base}..{tip}").stdout.decode()
         return int(count)
 
-    def commits(self, sha, base=None):
-        """Return every commit reachable from sha, without those on base if given."""
-        revisions = (sha, f"^{base}") if base else (sha,)
-        rows = self.run("rev-list", *revisions, timeout=120)
+    def commits(self, sha, *bases):
+        """Return every commit reachable from sha but not from any of bases."""
+        excluded = (f"^{base}" for base in bases)
+        rows = self.run("rev-list", sha, *excluded, timeout=120)
         return set(rows.stdout.decode().split())
 
     def take(self, source, ref, private):
@@ -337,6 +337,34 @@ class Git:
         rows = self.run("rev-list", "--ancestry-path", f"{commit}..{main}", timeout=120)
         later = set(rows.stdout.decode().split())
         return next(sha for sha in reversed(chain) if sha in later)
+
+    def live_batches(self, main):
+        """Map each recorded batch branch that main lacks to its commit and record."""
+        branches = self.batch_branches()
+        found = {}
+        for commit, record in self.records().items():
+            name = batch_branch(commit)
+            if name not in branches:
+                continue
+            ancestor = ("merge-base", "--is-ancestor", commit, main)
+            if self.run(*ancestor, check=False).returncode:
+                found[name] = commit, record
+        return found
+
+    def batch_merges(self, commit, tips):
+        """Return a batch's own merges, or none if they are not one per task tip."""
+        rows = self.run(
+            "rev-list",
+            "--first-parent",
+            "--parents",
+            f"--max-count={len(tips)}",
+            commit,
+            check=False,
+        )
+        merges = [row.split() for row in rows.stdout.decode().splitlines()]
+        if sorted(row[2] for row in merges if len(row) == 3) != sorted(tips.values()):
+            return set()
+        return {row[0] for row in merges}
 
     def notes(self, ref=NOTES):
         """Map annotated commits to note blobs in fetched git-flow notes."""

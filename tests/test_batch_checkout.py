@@ -167,6 +167,7 @@ class ReuseTests(ReuseCase):
         self.assertNotEqual(on, off)
         self.reuse = False
         self.configure()
+        flow.discard(self.root, self.name(commit))
         flow.batch(self.root, ONE)
         self.assertEqual(self.runs(), 2)
         self.assertNotIn(record.rpartition(" ")[2], self.records_text() - {record})

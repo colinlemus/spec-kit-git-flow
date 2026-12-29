@@ -128,6 +128,7 @@ class ExtensionTests(unittest.TestCase):
                 "key",
                 "implemented",
                 "isolate",
+                "discard",
             },
         )
 
