@@ -152,9 +152,31 @@ Sync rejects missing, self-referential and circular blockers across all specs, i
 | `gitlab` | absent | `{"board": ID}` turns on the GitLab host with issue board ID of the remote's project. |
 | `legacy_actions_issues` | absent | GitHub only: explicitly reviewed task-to-issue migration map. |
 | `auto_review` | `false` | JSON boolean. With a configured host, `true` enables [automatic review](#automatic-review). |
+| `batch` | absent | The command that tests a batch of tasks and its limits; see [Batch tests](#batch-tests). |
 | `statuses` | absent | Names for the five stages; see [Statuses and your existing workflow](#statuses-and-your-existing-workflow). |
 
-The `remote` and `main` keys are read from your working tree, because they say where to fetch. The `github`, `gitlab`, `auto_review` and `statuses` keys are read only from the fetched main commit. Local edits cannot enable automatic review. Configure one host at a time: a file with both `github` and `gitlab` is an error. A repeated key anywhere in the file is an error. Commit the file; if your `.gitignore` ignores `.specify/*`, add `!/.specify/git-flow.json`.
+The `remote` and `main` keys are read from your working tree, because they say where to fetch. The `github`, `gitlab`, `auto_review`, `batch` and `statuses` keys are read only from the fetched main commit. Local edits cannot enable automatic review or change the batch test command. Configure one host at a time: a file with both `github` and `gitlab` is an error. A repeated key anywhere in the file is an error. Commit the file; if your `.gitignore` ignores `.specify/*`, add `!/.specify/git-flow.json`.
+
+### Batch tests
+
+The `batch` key names the command that tests several task branches merged together:
+
+```json
+{"batch": {"test": ["./check.sh"], "limit": 5, "timeout": 1800, "env": ["CARGO_HOME"]}}
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `test` | required | The command as a list of arguments, run without a shell from the root of a separate checkout. |
+| `limit` | `5` | The most tasks one batch may hold, 1 to 20. |
+| `timeout` | `1800` | Seconds before the command and every process in its group are killed, 1 to 86400. |
+| `env` | `[]` | Names of extra environment variables to pass. |
+
+The command gets no input. Its environment holds only `PATH`, `LANG`, `LC_ALL`, `LC_CTYPE` and `TMPDIR` where set, Git settings that skip system and global configuration and prompts, an empty `HOME`, and the variables named in `env`. Values come from your environment and are never stored, recorded or printed by Git Flow; the command's own output goes to your terminal. A listed name that is not set is reported and skipped.
+
+Names known to carry credentials are refused, in any case: `SSH_AUTH_SOCK`, `SSH_AGENT_PID`, `SSH_ASKPASS`, `SSHPASS`, `PGPASSWORD`, `MYSQL_PWD`, every `GIT_*`, and names containing the word AUTH, TOKEN, SECRET, PASSWORD, PASSWD, PASSPHRASE, CREDENTIAL, CREDENTIALS, PAT or APIKEY, or API_KEY, ACCESS_KEY or PRIVATE_KEY. No list can recognize every secret, so check each name when you review the setting.
+
+**This is not a sandbox.** Test code runs as your user account and can open your files by absolute path, use the network and start programs. Listing `HOME`, or another variable that leads to credential files, lets test code find and read what is there, such as SSH keys and saved logins. Approve such a setting only if you accept that for every task you batch.
 
 ## Statuses and your existing workflow
 

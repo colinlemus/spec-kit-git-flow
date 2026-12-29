@@ -218,6 +218,101 @@ class HostTests(unittest.TestCase):
             self.assertEqual(config.load(root).gitlab, 5)
 
 
+class BatchTests(unittest.TestCase):
+    def parse(self, **settings):
+        return config.parse(json.dumps({"batch": {"test": ["./check.sh"], **settings}}))
+
+    def refused(self, message, batch):
+        with self.assertRaisesRegex(ValueError, f"{message}.*git-flow.json") as caught:
+            config.parse(json.dumps({"batch": batch}))
+        return str(caught.exception)
+
+    def test_batch_is_absent_by_default_and_has_defaults(self):
+        self.assertIsNone(config.Config().batch)
+        self.assertIsNone(config.parse("{}").batch)
+        batch = self.parse().batch
+        self.assertEqual(batch.test, ("./check.sh",))
+        self.assertEqual((batch.limit, batch.timeout, batch.env), (5, 1800, ()))
+
+    def test_every_setting_is_read(self):
+        test = ["python3", "-c", "print('a b')\n", "é"]
+        batch = self.parse(test=test, limit=20, timeout=86400, env=["_A1", "HOME"]).batch
+        self.assertEqual(batch.test, tuple(test))
+        self.assertEqual((batch.limit, batch.timeout), (20, 86400))
+        self.assertEqual(batch.env, ("_A1", "HOME"))
+        self.assertEqual(self.parse(limit=1, timeout=1).batch.limit, 1)
+
+    def test_batch_must_be_an_object_with_known_keys(self):
+        good = {"test": ["x"]}
+        for batch in (None, [], "x", True, {**good, "tests": ["x"]}, {**good, "": 1}):
+            with self.subTest(batch=batch):
+                self.refused('Expected "batch"', batch)
+        with self.assertRaisesRegex(ValueError, 'duplicate key "test"'):
+            config.parse('{"batch": {"test": ["a"], "test": ["b"]}}')
+
+    def test_test_must_be_a_list_of_arguments(self):
+        self.refused("batch.test", {})
+        for test in (None, "make test", [], [""], ["a", ""], ["a", 1], {"a": 1}):
+            with self.subTest(test=test):
+                self.refused("batch.test", {"test": test})
+        for test in (["a\0b"], ["\ud800"]):
+            with self.subTest(test=test):
+                self.refused("batch.test", {"test": test})
+
+    def test_limit_and_timeout_must_be_in_range(self):
+        for key, highest in (("limit", 20), ("timeout", 86400)):
+            for value in (0, -1, highest + 1, 1.0, "5", True, None, []):
+                with self.subTest(key=key, value=value):
+                    self.refused(f"batch.{key}", {"test": ["x"], key: value})
+
+    def test_env_must_be_unique_plain_names(self):
+        for env in (None, "HOME", {}, [1], [""], ["1A"], ["A-B"], ["A B"], ["É"]):
+            with self.subTest(env=env):
+                self.refused("batch.env", {"test": ["x"], "env": env})
+        self.refused("batch.env", {"test": ["x"], "env": ["A", "B", "A"]})
+        message = self.refused("batch.env", {"test": ["x"], "env": ["KEY=hidden"]})
+        self.assertNotIn("hidden", message)
+
+    def test_credential_names_are_refused_by_name(self):
+        for name in (
+            "SSH_AUTH_SOCK",
+            "SSH_AGENT_PID",
+            "SSH_ASKPASS",
+            "GIT_DIR",
+            "GIT_ANYTHING",
+            "NPM_AUTH",
+            "AUTH_HEADER",
+            "GH_TOKEN",
+            "TOKEN",
+            "TOKEN2",
+            "MY_SECRET_NAME",
+            "DB_PASSWORD",
+            "DB_PASSWD",
+            "GPG_PASSPHRASE",
+            "A_CREDENTIAL",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            "GITLAB_PAT",
+            "OPENAI_API_KEY",
+            "API_KEY_FILE",
+            "AWS_ACCESS_KEY_ID",
+            "SSH_PRIVATE_KEY",
+            "PGPASSWORD",
+            "MYSQL_PWD",
+            "SSHPASS",
+            "OPENAI_APIKEY",
+        ):
+            for spelled in (name, name.lower(), name.title()):
+                with self.subTest(name=spelled):
+                    message = self.refused(
+                        "batch.env", {"test": ["x"], "env": ["HOME", spelled]}
+                    )
+                    self.assertIn(spelled, message)
+
+    def test_similar_harmless_names_are_accepted(self):
+        names = ["PATH", "GITHUB_ACTOR", "AUTHOR", "KEY", "API_URL", "KEY_API", "GIT"]
+        self.assertEqual(self.parse(env=names).batch.env, tuple(names))
+
+
 class ExistingConfigTests(unittest.TestCase):
     def test_this_repository_config_still_parses(self):
         path = ROOT / config.PATH
