@@ -16,7 +16,7 @@ later task needs.
 **Independent Test**: Sync two merged tasks by key, then again after one merge
 ticks both boxes.
 
-- [ ] T001 [US3] Accept several keys in sync and raise the version to 1.7.0.
+- [x] T001 [US3] Accept several keys in sync and raise the version to 1.7.0.
   Test in tests/test_scoped_sync.py and tests/test_scoped_hosts.py: two keys on
   Git, GitHub and GitLab; one bad key means no write at all; repeated keys are
   refused; one merge that ticks two boxes gives two Done tasks; one key behaves as
@@ -28,7 +28,7 @@ ticks both boxes.
 **Independent Test**: Merge a recorded batch into a local bare remote, delete a
 task branch by hand and run sync.
 
-- [ ] T002 [US2] Derive Ready for Testing from batch records and clean up merged batches (depends on T001).
+- [x] T002 [US2] Derive Ready for Testing from batch records and clean up merged batches (depends on T001).
   Test in tests/test_batch_state.py every row of the plan's experiment table with
   a real bare remote, plus a missing or malformed record, a refused delete, and
   the moved-main warning. Add record read and write, `batch/*` fetch and leased
@@ -40,7 +40,7 @@ task branch by hand and run sync.
 **Independent Test**: In a Git-only repository, batch two pushed tasks and find
 one tested batch branch with a named merge commit per task.
 
-- [ ] T003 [US1] Read reviewed batch settings and run the test command without credentials (depends on T001).
+- [x] T003 [US1] Read reviewed batch settings and run the test command without credentials (depends on T001).
   Test in tests/test_config.py and tests/test_batch_run.py: every invalid
   setting; every refused variable name; local edits ignored; exact environment,
   with planted token, agent and Git variables absent; listed, unset and `HOME`
@@ -48,7 +48,7 @@ one tested batch branch with a named merge commit per task.
   Change spec_kit_git_flow/config.py and add the runner to
   spec_kit_git_flow/batch.py. Document in README.md that this is not a sandbox and
   what listing `HOME` exposes. (FR-004, FR-005, FR-017)
-- [ ] T004 [US1] Add the batch command for any Git remote (depends on T002 and T003).
+- [x] T004 [US1] Add the batch command for any Git remote (depends on T002 and T003).
   Test in tests/test_batch.py: order, a blocker in the same batch, a contained
   branch, every refusal in the spec, conflict, failing test, a move of main or a
   tip during the test, an interruption after each publish step, a new test run
@@ -92,7 +92,7 @@ one tested batch branch with a named merge commit per task.
 **Independent Test**: Run two batches whose check saves a file in its Git
 directory; the second run finds it.
 
-- [ ] T008 [US6] Reuse one test checkout between batches when reviewed settings allow it (depends on T004).
+- [x] T008 [US6] Reuse one test checkout between batches when reviewed settings allow it (depends on T004).
   Test in tests/test_batch_checkout.py every reused-checkout case of the plan's
   second experiment, plus a changed ignore rule, a crash during preparation, a
   deleted checkout, two clones with separate checkouts, and a new test run after
