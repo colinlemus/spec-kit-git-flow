@@ -4,6 +4,7 @@ import json
 import re
 import unicodedata
 from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path
 
 from .stages import DEFAULTS, STAGES, names
@@ -22,7 +23,34 @@ _KEYS = {
     "statuses",
     "auto_review",
     "legacy_actions_issues",
+    "batch",
 }
+_BATCH_KEYS = {"test", "limit", "timeout", "env"}
+_VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_WORDS = re.compile(r"[A-Z]+")
+_AGENT_NAMES = {"SSH_AUTH_SOCK", "SSH_AGENT_PID", "SSH_ASKPASS"}
+_CREDENTIAL_WORDS = {
+    "AUTH",
+    "TOKEN",
+    "SECRET",
+    "PASSWORD",
+    "PASSWD",
+    "PASSPHRASE",
+    "CREDENTIAL",
+    "CREDENTIALS",
+    "PAT",
+}
+_CREDENTIAL_PAIRS = {("API", "KEY"), ("ACCESS", "KEY"), ("PRIVATE", "KEY")}
+
+
+@dataclass(frozen=True)
+class Batch:
+    """The reviewed command that tests a batch, and its limits."""
+
+    test: tuple[str, ...]
+    limit: int = 5
+    timeout: int = 1800
+    env: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -34,6 +62,7 @@ class Config:
     gitlab: int | None = None
     auto_review: bool = False
     legacy_actions_issues: dict[str, int] = field(default_factory=dict)
+    batch: Batch | None = None
 
 
 class _DuplicateKey(ValueError):
@@ -131,6 +160,63 @@ def _statuses(value):
     return names(value)
 
 
+def _credential(name):
+    """Return whether a variable name is known to carry a credential."""
+    upper = name.upper()
+    words = _WORDS.findall(upper)
+    return (
+        upper in _AGENT_NAMES
+        or upper.startswith("GIT_")
+        or not _CREDENTIAL_WORDS.isdisjoint(words)
+        or not _CREDENTIAL_PAIRS.isdisjoint(pairwise(words))
+    )
+
+
+def _argument(value):
+    """Return whether value can be passed to a program as one argument."""
+    return (
+        isinstance(value, str)
+        and value != ""
+        and not any(c == "\0" or unicodedata.category(c) == "Cs" for c in value)
+    )
+
+
+def _batch_env(value):
+    if not isinstance(value, list) or not all(
+        isinstance(name, str) and _VARIABLE.fullmatch(name) for name in value
+    ):
+        raise ValueError(f"Expected a list of variable names for batch.env in {PATH}")
+    for name in value:
+        if value.count(name) > 1:
+            raise ValueError(f"Refusing repeated {name} in batch.env in {PATH}")
+        if _credential(name):
+            raise ValueError(
+                f"Refusing {name} in batch.env, a credential name, in {PATH}"
+            )
+    return tuple(value)
+
+
+def _batch(value):
+    """Return the validated batch settings."""
+    if not isinstance(value, dict) or set(value) - _BATCH_KEYS:
+        raise ValueError(
+            f'Expected "batch" with only test, limit, timeout and env in {PATH}'
+        )
+    test = value.get("test")
+    if not isinstance(test, list) or not test or not all(map(_argument, test)):
+        raise ValueError(
+            f"Expected a non-empty list of non-empty arguments for batch.test in {PATH}"
+        )
+    numbers = {}
+    for key, highest in (("limit", 20), ("timeout", 86400)):
+        number = numbers[key] = value.get(key, getattr(Batch, key))
+        if type(number) is not int or not 1 <= number <= highest:
+            raise ValueError(
+                f"Expected a number from 1 to {highest} for batch.{key} in {PATH}"
+            )
+    return Batch(tuple(test), env=_batch_env(value.get("env", [])), **numbers)
+
+
 def parse(text):
     try:
         data = json.loads(text, object_pairs_hook=_unique)
@@ -141,7 +227,7 @@ def parse(text):
     if not isinstance(data, dict) or set(data) - _KEYS:
         raise ValueError(
             "Expected a JSON object with only remote, main, github, gitlab, "
-            f"statuses, auto_review and legacy_actions_issues in {PATH}"
+            f"statuses, auto_review, legacy_actions_issues and batch in {PATH}"
         )
     if "github" in data and "gitlab" in data:
         raise ValueError(f"Configure one host: github or gitlab in {PATH}")
@@ -165,6 +251,7 @@ def parse(text):
         gitlab=gitlab,
         auto_review=auto_review,
         legacy_actions_issues=_legacy_actions_issues(data, github),
+        batch=_batch(data["batch"]) if "batch" in data else None,
     )
 
 
