@@ -118,7 +118,17 @@ class ExtensionTests(unittest.TestCase):
                     self.assertTrue(action.help, f"{name} {action.dest}")
                     options.add(action.dest)
         self.assertEqual(
-            options, {"github", "gitlab", "project", "board", "json", "key", "implemented"}
+            options,
+            {
+                "github",
+                "gitlab",
+                "project",
+                "board",
+                "json",
+                "key",
+                "implemented",
+                "isolate",
+            },
         )
 
     def test_review_before_pushing_says_to_push_first(self):

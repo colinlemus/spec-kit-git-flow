@@ -358,3 +358,32 @@ def check_commit(git, settings, commit, main):
     opened = _reused if settings.reuse_checkout else _fresh
     with opened(git, commit, main) as (checkout, home):
         return run_test(settings, checkout, home)
+
+
+def first_breaking(git, settings, commit, main, tips):
+    """Return the branch whose merge first makes a failed batch commit fail.
+
+    Main is tested first. Then the shortest failing start of the batch is found
+    by halving; each start is an ancestor of commit, so it holds its blockers.
+    """
+    names = list(tips)
+
+    def fails(size):
+        shown = ", ".join(names[:size]) or f"{git.main} alone"
+        print(f"Testing {shown}", flush=True)
+        start = git.resolve(f"{commit}~{len(names) - size}")
+        return check_commit(git, settings, start, main)
+
+    if reason := fails(0):
+        raise ValueError(
+            f"{git.main} itself fails: {reason}. No task is blamed and nothing was "
+            "published"
+        )
+    passing, failing = 0, len(names)
+    while failing - passing > 1:
+        middle = (passing + failing) // 2
+        if fails(middle):
+            failing = middle
+        else:
+            passing = middle
+    return names[failing - 1]
