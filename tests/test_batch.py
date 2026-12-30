@@ -104,6 +104,23 @@ class PublishTests(BatchCase):
         )
         self.assertEqual(git(self.root, "for-each-ref", "refs/git-flow/origin/built"), "")
 
+    def test_printed_advice_for_a_moved_main_works_as_printed(self):
+        self.task(ONE)
+        name = self.name(self.published_by(ONE))
+        advice = self.printed()[-1]
+        self.assertEqual(
+            advice,
+            "If main has moved since the test, discard the batch with "
+            f"batch --discard {name}, then run batch again.",
+        )
+        self.move_main()
+        flow.discard(self.root, name)
+        self.assertNotEqual(self.name(self.published_by(ONE)), name)
+
+    def published_by(self, *keys):
+        flow.batch(self.root, *keys)
+        return self.published()
+
     def test_blockers_come_first_and_other_tasks_keep_the_given_order(self):
         for key in (ONE, TWO, THREE, FOUR):
             self.task(key)

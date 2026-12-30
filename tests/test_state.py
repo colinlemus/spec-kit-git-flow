@@ -1014,6 +1014,16 @@ class GuidanceTests(unittest.TestCase):
         self.assertEqual(flow.GUIDANCE.count("after_implement"), 1)
         self.upgrade(old)
 
+    def test_setup_replaces_the_1_6_guidance_with_the_batch_steps(self):
+        old = flow.GUIDANCE_16
+        self.assertNotIn("batch", old)
+        self.assertEqual(old, flow.RELEASED_GUIDANCE[5])
+        text = " ".join(flow.GUIDANCE.split())
+        self.assertIn("run `batch KEY KEY`", text)
+        self.assertIn("Merge the batch branch with a merge commit", text)
+        self.assertIn("then `sync KEY KEY`", text)
+        self.upgrade(old)
+
     def upgrade(self, old):
         self.assertTrue(old.startswith("## Spec Kit Git Flow\n"))
         self.assertNotEqual(old, flow.GUIDANCE)

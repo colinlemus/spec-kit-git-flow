@@ -72,9 +72,16 @@ GUIDANCE_15 = GUIDANCE_14 + (
     "opens or reuses the task PR or MR before marking review. The after_implement "
     "hook requests it only for one verified, authorized, clean and pushed task.\n"
 )
-GUIDANCE = GUIDANCE_15 + (
+GUIDANCE_16 = GUIDANCE_15 + (
     "After merging one task or its verified checkbox, use `sync KEY` for that "
     "task only. Use full `sync` for new specs, bulk changes or repair.\n"
+)
+GUIDANCE = GUIDANCE_16 + (
+    'With a "batch" test command on reviewed main, run `batch KEY KEY` to test '
+    "several finished tasks once and publish one batch branch. Batch only tasks "
+    "the owner names. Merge the batch branch with a merge commit, then "
+    "`sync KEY KEY`. After verification, check their boxes on main together and "
+    "sync the same keys again.\n"
 )
 KEY = re.compile(r"[0-9]{3,}:[A-Z][0-9]{2,}")
 GITHUB = re.compile(
@@ -149,6 +156,7 @@ Done is final: to reopen a Done task, uncheck its box on main through review
 and reopen its issue on a host. Run sync after a spec merges and after task
 work; run status any time.
 """,
+    GUIDANCE_16,
     GUIDANCE_15,
     GUIDANCE_14,
 )
@@ -996,7 +1004,10 @@ def batch(root, *keys, isolate=False):
         )
     else:
         print("After review, a person merges it on the host with a merge commit.")
-    print(f"If {git.main} has moved since the test, run batch again instead.")
+    print(
+        f"If {git.main} has moved since the test, discard the batch with "
+        f"batch --discard {name}, then run batch again."
+    )
 
 
 def discard(root, name):

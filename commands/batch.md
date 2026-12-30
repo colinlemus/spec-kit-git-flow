@@ -64,5 +64,10 @@ the printed command in a Git-only repository. If main moved since the test,
 discard the batch and run batch again instead. After the merge, run sync with
 the same keys.
 
+If the batch PR or MR was closed without a merge, batch refuses to publish the
+identical batch again, even after a discard. Report it: a person can reopen that
+PR or MR, or the batch must change through new work, another set or order of
+tasks, or a newer main.
+
 Report the tasks, the main commit and batch commit, the test result and the
 printed next step. Do not copy test output into a PR, MR or issue.
