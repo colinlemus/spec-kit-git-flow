@@ -103,7 +103,7 @@ directory; the second run finds it.
 
 ## Phase 7: Polish
 
-- [ ] T009 Update setup guidance and upgrade notes for batches (depends on T005, T006, T007 and T008).
+- [x] T009 Update setup guidance and upgrade notes for batches (depends on T005, T006, T007 and T008).
   Test in tests/test_state.py and tests/test_install.py: setup replaces the 1.6
   guidance and installs the batch command. Add tests/test_batch_journey.py, which
   runs batch, one merge, sync by keys, one two-box merge and sync by keys again,
