@@ -22,7 +22,7 @@ from spec_kit_git_flow.batch import (
 )
 from spec_kit_git_flow.catalog import branch, catalog, validate
 from spec_kit_git_flow.config import PATH, Config, load, parse
-from spec_kit_git_flow.git import Git, Record, batch_branch
+from spec_kit_git_flow.git import BATCH, Git, Record, batch_branch
 from spec_kit_git_flow.github.board import Board, status_options
 from spec_kit_git_flow.github.client import Client
 from spec_kit_git_flow.github.issues import GitHubBoard, GitHubHost, issues
@@ -901,6 +901,31 @@ def _require_unmoved(git, sha, tips):
             raise ValueError(f"{name} moved; nothing was published. Rerun batch")
 
 
+def _stale(git, sha, name, commit, record):
+    """Return what moved since a batch was published, or None."""
+    if git.batch_branches().get(name) != commit:
+        return name
+    if git.resolve(f"{commit}~{len(record.tips)}") != sha:
+        return git.main
+    current = git.task_branches()
+    return next((n for n, tip in record.tips.items() if current.get(n) != tip), None)
+
+
+def _refuse_overlap(git, sha, tips, commit):
+    """Refuse tasks that another unmerged batch already holds."""
+    for name, (other, record) in git.live_batches(sha).items():
+        shared = [task for task in tips if task in record.tips]
+        if other == commit or not shared:
+            continue
+        moved = _stale(git, sha, name, other, record)
+        state = f"stale because {moved} moved" if moved else "up to date"
+        advice = "" if moved else "merge it, or "
+        raise ValueError(
+            f"{', '.join(shared)} is already in the unmerged {name}, which is {state}; "
+            f"{advice}discard it with batch --discard {name}. Nothing was published"
+        )
+
+
 def _publish_batch(git, commit, tips, tested):
     """Publish the record, the batch branch and the review notes still missing."""
     name = batch_branch(commit)
@@ -931,6 +956,7 @@ def batch(root, *keys, isolate=False):
         tips = _batch_tips(git, tasks, sha, keys)
         with built(git, sha, tips) as commit:
             _require_same_boxes(git, tasks, commit)
+            _refuse_overlap(git, sha, tips, commit)
             tested = digest(settings)
             print(
                 f"Batch {commit[:12]} on {git.main} {sha[:12]}: {', '.join(tips)}",
@@ -945,6 +971,7 @@ def batch(root, *keys, isolate=False):
                     )
                 )
             _require_unmoved(git, sha, tips)
+            _refuse_overlap(git, sha, tips, commit)
             name = _publish_batch(git, commit, tips, tested)
     print(f"{name} → {reviewed.statuses[REVIEW]}, tested on {git.main} {sha[:12]}")
     if reviewed.github is not None or reviewed.gitlab is not None:
@@ -958,6 +985,38 @@ def batch(root, *keys, isolate=False):
         f"git merge --no-ff {git.remote}/{name}"
     )
     print(f"If {git.main} has moved since the test, run batch again instead.")
+
+
+def discard(root, name):
+    """Delete one batch branch, unless work would be lost with it."""
+    if not BATCH.fullmatch(name):
+        raise ValueError("Expected a batch branch like batch/0123456789ab")
+    settings = load(root)
+    git = Git(root, settings.remote, settings.main)
+    sha = git.fetch()
+    tip = git.batch_branches().get(name)
+    if tip is None:
+        raise ValueError(f"{name} does not exist on {git.remote}")
+    records = git.records().items()
+    found = next(((c, r) for c, r in records if batch_branch(c) == name), None)
+    if found is None:
+        raise ValueError(f"{name} has no batch record; nothing was deleted")
+    commit, record = found
+    lost = git.commits(tip, sha, *git.task_branches().values())
+    lost -= git.batch_merges(commit, record.tips)
+    if lost:
+        what = "commit that exists" if len(lost) == 1 else "commits that exist"
+        raise ValueError(
+            f"{name} holds {len(lost)} {what} nowhere else; push that work to its "
+            "task branch first. Nothing was deleted"
+        )
+    if not git.delete_branch(name, tip):
+        raise ValueError(
+            f"Could not delete {name}; it changed on {git.remote} or was refused. "
+            "Nothing was deleted"
+        )
+    print(f"{name} deleted; its tasks can be batched again")
+    print("An open PR or MR for it is left for a person to close.")
 
 
 def parser():
@@ -1004,12 +1063,17 @@ def parser():
         "batch", help="test several finished tasks once and publish them together"
     )
     combine.add_argument(
-        "key", nargs="+", help="pushed tasks, e.g. 001:T001 001:T002"
+        "key", nargs="*", help="pushed tasks, e.g. 001:T001 001:T002"
     )
     combine.add_argument(
         "--isolate",
         action="store_true",
         help="after a failed test, retest smaller groups to name the breaking task",
+    )
+    combine.add_argument(
+        "--discard",
+        metavar="BRANCH",
+        help="delete this unmerged batch branch, e.g. batch/0123456789ab",
     )
     commands.add_parser(
         "status", help="report each open task's status from the remote"
@@ -1032,6 +1096,11 @@ def main():
         command_line.error("--project needs --github")
     if getattr(args, "board", None) is not None and not args.gitlab:
         command_line.error("--board needs --gitlab")
+    if args.command == "batch":
+        if args.discard is None and not args.key:
+            command_line.error("batch requires task keys or --discard BRANCH")
+        if args.discard is not None and (args.key or args.isolate):
+            command_line.error("--discard takes no task keys or --isolate")
     root = Path.cwd()
     try:
         if not (root / ".specify").is_dir() or (root / ".specify").is_symlink():
@@ -1045,7 +1114,10 @@ def main():
             sync(root, *(args.key or [None]))
             return
         if args.command == "batch":
-            batch(root, *args.key, isolate=args.isolate)
+            if args.discard is None:
+                batch(root, *args.key, isolate=args.isolate)
+            else:
+                discard(root, args.discard)
             return
         if args.command == "status":
             status(root, as_json=args.json)

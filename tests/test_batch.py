@@ -174,6 +174,7 @@ class PublishTests(BatchCase):
                 before = self.batches()
                 output = self.stdout(flow.batch, ONE)
                 (name,) = self.batches() - before
+                self.delete(name)
                 self.assertIn(f"by hand from {name} to main", output)
                 self.assertNotIn("git merge", output)
 
@@ -365,14 +366,11 @@ class TestedResultTests(BatchCase):
     def test_changed_command_or_names_cause_a_new_test(self):
         self.task(ONE)
         flow.batch(self.root, ONE)
-        first = self.published()
-        self.configure("true", env=["EDITOR"])
-        flow.batch(self.root, ONE)
-        self.assertEqual(self.runs(), 2)
-        self.configure("true;", env=["EDITOR"])
-        flow.batch(self.root, ONE)
-        self.assertEqual(self.runs(), 3)
-        self.assertEqual(git(self.origin, "rev-parse", self.name(first)), first)
+        for runs, script in ((2, "true"), (3, "true;")):
+            flow.discard(self.root, self.name(self.published()))
+            self.configure(script, env=["EDITOR"])
+            flow.batch(self.root, ONE)
+            self.assertEqual(self.runs(), runs)
 
     def test_a_record_of_other_settings_or_tips_is_not_a_passing_result(self):
         tip = self.task(ONE)
@@ -490,6 +488,7 @@ class CheckoutTests(BatchCase):
         self.assertEqual(self.published(), commit)
         self.assertEqual(self.runs(), 1)
         self.move_main()
+        flow.discard(self.root, self.name(commit))
         flow.batch(self.root, ONE, TWO)
-        self.assertEqual(len(self.batches()), 2)
+        self.assertNotEqual(self.published(), commit)
         self.assertEqual(self.runs(), 2)
