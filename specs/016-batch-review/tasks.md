@@ -70,7 +70,7 @@ one tested batch branch with a named merge commit per task.
 
 **Independent Test**: Batch five tasks where the third breaks the tests.
 
-- [ ] T006 [US4] Add --isolate to name the first task that breaks a failed batch (depends on T004).
+- [x] T006 [US4] Add --isolate to name the first task that breaks a failed batch (depends on T004).
   Test in tests/test_batch_isolate.py: each position in a batch of five within
   four extra runs, a failing main, a suggested command without tasks that need
   the named one, and no remote write. Change spec_kit_git_flow/batch.py,
