@@ -80,7 +80,7 @@ one tested batch branch with a named merge commit per task.
 
 **Independent Test**: Discard an unmerged batch and rebuild it without one task.
 
-- [ ] T007 [US5] Refuse overlapping batches and add --discard (depends on T004).
+- [x] T007 [US5] Refuse overlapping batches and add --discard (depends on T004).
   Test in tests/test_batch_discard.py: overlap, stale main, stale tip, two
   separate batches, a squash-merged batch, a branch with extra commits, a branch
   without a record, a branch moved during the delete, and the notice about an open
