@@ -226,20 +226,75 @@ def _reference(number, key):
     return f"Refs #{number} · Spec Kit task {key}"
 
 
+def open_issues(host, keys):
+    """Return the open task issue of every key, or refuse them all."""
+    known = host.issues()
+    found = {}
+    for key in keys:
+        issue = known.get(key)
+        if not isinstance(issue, dict) or issue.get("state") != "open":
+            raise ValueError(
+                f"{key} needs an open task issue; check the host and run sync"
+            )
+        _number(issue)
+        found[key] = issue
+    return found
+
+
+def reusable_review(host, ref, tip):
+    """Return ref's open review of tip or None; refuse one that must not be reused."""
+    review = _existing_review(ref, host.review_candidates(ref))
+    if review is None:
+        return None
+    if review.get("tip") != tip:
+        raise ValueError(f"Open review for {ref} does not match the pushed tip")
+    if "body" not in review or not isinstance(review["body"], (str, type(None))):
+        raise RuntimeError("Host returned an unexpected review body")
+    return review
+
+
+def ensure_batch_review(host, ref, tip, main, issues):
+    """Return the number of the one review of a batch branch, opening it if missing.
+
+    A creation that is not confirmed is never repeated; a person checks the host.
+    """
+    review = reusable_review(host, ref, tip)
+    if review is not None:
+        for key, issue in issues.items():
+            refer(host, issue, key, [review])
+        return review["number"]
+    references = [_reference(issue["number"], key) for key, issue in issues.items()]
+    body = "\n".join(
+        [
+            *references,
+            "",
+            f"Tested on {host.main} at {main} as {tip}.",
+            "",
+            "Merge this with a merge commit, not a squash or rebase. "
+            f"If {host.main} has moved since that commit, ask for a rebuilt batch.",
+        ]
+    )
+    title = f"Spec Kit batch {tip[:12]} of {len(issues)} tasks"
+    try:
+        review = host.open_review(ref, title, body, tip)
+        if review.get("state") == "open" and review.get("draft") is False:
+            return _number(review)
+    except RuntimeError:
+        pass
+    raise RuntimeError(
+        f"The PR or MR for {ref} may have been opened; check the host, then run the "
+        "same batch again to finish"
+    )
+
+
 def ensure_review(host, task, tip):
     """Return the number of the review linked to this pushed task's open issue."""
     key = task.key
-    issue = host.issues().get(key)
-    if not isinstance(issue, dict) or issue.get("state") != "open":
-        raise ValueError(f"{key} needs an open task issue; check the host and run sync")
+    issue = open_issues(host, [key])[key]
     number = _number(issue)
     ref = branch(key)
-    review = _existing_review(ref, host.review_candidates(ref))
+    review = reusable_review(host, ref, tip)
     if review is not None:
-        if review.get("tip") != tip:
-            raise ValueError(f"Open review for {ref} does not match the pushed tip")
-        if "body" not in review or not isinstance(review["body"], (str, type(None))):
-            raise RuntimeError("Host returned an unexpected review body")
         refer(host, issue, key, [review])
         return review["number"]
 

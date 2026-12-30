@@ -162,21 +162,14 @@ class PublishTests(BatchCase):
             flow.main()
         command.assert_called_once_with(self.root, ONE, TWO, isolate=False)
 
-    def test_a_host_gets_no_call_and_the_review_is_opened_by_hand(self):
+    def test_a_git_only_repository_makes_no_host_call(self):
         self.task(ONE)
-        for host in ({"github": {"project": 7}}, {"gitlab": {"board": 7}}):
-            with (
-                self.subTest(host=host),
-                patch.object(flow, "github_client", side_effect=AssertionError),
-                patch.object(flow, "gitlab_host", side_effect=AssertionError),
-            ):
-                self.configure(host=host)
-                before = self.batches()
-                output = self.stdout(flow.batch, ONE)
-                (name,) = self.batches() - before
-                self.delete(name)
-                self.assertIn(f"by hand from {name} to main", output)
-                self.assertNotIn("git merge", output)
+        with (
+            patch.object(flow, "github_client", side_effect=AssertionError),
+            patch.object(flow, "gitlab_host", side_effect=AssertionError),
+        ):
+            output = self.stdout(flow.batch, ONE)
+        self.assertIn("git merge --no-ff", output)
 
 
 class RefusalTests(BatchCase):

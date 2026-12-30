@@ -780,6 +780,15 @@ def _reviewable(git, tasks, sha, key):
     return task, tip
 
 
+def _review_host(git, reviewed):
+    """Return the configured host after checking the operator's access, or None."""
+    if reviewed.github is not None:
+        return GitHubHost(_github(git, reviewed), git.main)
+    if reviewed.gitlab is not None:
+        return GitLabHost(gitlab_host(git.url()), git.main)
+    return None
+
+
 def _host_review(git, tasks, task, tip, reviewed, implemented):
     ref = branch(task.key)
     if implemented:
@@ -794,10 +803,7 @@ def _host_review(git, tasks, task, tip, reviewed, implemented):
     entries = parse_tasks(task.folder, data.decode("utf-8"))
     if not any(t.key == task.key and not t.done for t in entries):
         raise ValueError(f"{task.key} missing or checked on {ref}")
-    if reviewed.github is not None:
-        host = GitHubHost(_github(git, reviewed), git.main)
-    else:
-        host = GitLabHost(gitlab_host(git.url()), git.main)
+    host = _review_host(git, reviewed)
     git.require_current_tip(ref, tip)
     number = tracker.ensure_review(host, task, tip)
     git.require_current_tip(ref, tip)
@@ -927,7 +933,7 @@ def _refuse_overlap(git, sha, tips, commit):
 
 
 def _publish_batch(git, commit, tips, tested):
-    """Publish the record, the batch branch and the review notes still missing."""
+    """Publish the record and the batch branch, if missing, and return its name."""
     name = batch_branch(commit)
     existing = git.batch_branches().get(name)
     if existing not in (None, commit):
@@ -937,8 +943,6 @@ def _publish_batch(git, commit, tips, tested):
     git.record_batch(commit, tips, tested)
     if existing is None:
         git.push_branch(name, commit)
-    for tip in tips.values():
-        git.add_review(tip)
     return name
 
 
@@ -954,9 +958,14 @@ def batch(root, *keys, isolate=False):
         if len(keys) > settings.limit:
             raise ValueError(f"A batch may hold at most {settings.limit} tasks")
         tips = _batch_tips(git, tasks, sha, keys)
+        host = _review_host(git, reviewed)
+        if host is not None:
+            tracker.open_issues(host, keys)
         with built(git, sha, tips) as commit:
             _require_same_boxes(git, tasks, commit)
             _refuse_overlap(git, sha, tips, commit)
+            if host is not None:
+                tracker.reusable_review(host, batch_branch(commit), commit)
             tested = digest(settings)
             print(
                 f"Batch {commit[:12]} on {git.main} {sha[:12]}: {', '.join(tips)}",
@@ -972,18 +981,21 @@ def batch(root, *keys, isolate=False):
                 )
             _require_unmoved(git, sha, tips)
             _refuse_overlap(git, sha, tips, commit)
+            issues = None if host is None else tracker.open_issues(host, keys)
             name = _publish_batch(git, commit, tips, tested)
+            if host is not None:
+                number = tracker.ensure_batch_review(host, name, commit, sha, issues)
+                print(f"{name} → review #{number}")
+            for tip in tips.values():
+                git.add_review(tip)
     print(f"{name} → {reviewed.statuses[REVIEW]}, tested on {git.main} {sha[:12]}")
-    if reviewed.github is not None or reviewed.gitlab is not None:
+    if host is None:
         print(
-            f"Open one PR or MR by hand from {name} to {git.main}. Ask for a merge "
-            f"commit, and for a new batch if {git.main} has moved."
+            f"After review, on an up-to-date {git.main}: git fetch {git.remote} && "
+            f"git merge --no-ff {git.remote}/{name}"
         )
-        return
-    print(
-        f"After review, on an up-to-date {git.main}: git fetch {git.remote} && "
-        f"git merge --no-ff {git.remote}/{name}"
-    )
+    else:
+        print("After review, a person merges it on the host with a merge commit.")
     print(f"If {git.main} has moved since the test, run batch again instead.")
 
 
