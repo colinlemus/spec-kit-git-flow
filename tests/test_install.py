@@ -6,6 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import git_flow as flow
+
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = re.search(
     r'^  version: "([^"]+)"$', (ROOT / "extension.yml").read_text(), re.MULTILINE
@@ -109,13 +111,13 @@ class InstallTests(unittest.TestCase):
             )
 
         agents = project / "AGENTS.md"
-        agents.write_text("# Existing guidance\n")
+        agents.write_text("# Existing guidance\n\n" + flow.GUIDANCE_16)
         constitution = project / ".specify/memory/constitution.md"
         original = constitution.read_text()
         workflow = project / ".github/workflows/speckit.yml"
         run("python3", "-B", ENTRY, "setup")
         self.assertIn("# Existing guidance", agents.read_text())
-        self.assertNotEqual(agents.read_text(), "# Existing guidance\n")
+        self.assertEqual(agents.read_text(), "# Existing guidance\n\n" + flow.GUIDANCE)
         self.assertNotEqual(constitution.read_text(), original)
         self.assertFalse(workflow.exists())
         self.assertFalse((project / ".github").exists())

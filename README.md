@@ -81,6 +81,8 @@ Add `--isolate` to find the task that breaks a failed batch. It tests main alone
 
 Batches that share no task can wait side by side; when one merges, the others are stale because main moved. Batch refuses a task that another unmerged batch holds, names that batch and says whether it is stale. To replace or abandon it, run `batch --discard batch/ID` and batch again. Discard deletes only that branch, under a lease. It refuses a branch without a batch record, and one with commits that are not on main, on a task branch or among the batch's own merges. An open PR or MR for the branch is left for a person to close. A squash-merged batch also keeps its branch until you discard it.
 
+**Known limit:** a batch whose PR or MR was closed without a merge cannot be published again as the identical batch. The same tasks, tips, order and main always give the same branch name, and `batch` refuses a branch that has a closed, unmerged PR or MR, even after a discard. Reopen that PR or MR, or change the batch: push new work, batch other tasks or another order, or wait until main moves.
+
 Rerunning the same command on the same main and task tips rebuilds the same commit, so an interrupted run finishes what is left without testing again. Changing the test command, the listed variable names or checkout reuse causes a new test. Batch needs a Git committer identity. It never merges to main, checks a box, force-pushes or moves a published batch branch, and your checkout, branches and index stay as they are. Batch merge commits are unsigned, and submodules and Git LFS content are not fetched for the test.
 
 ### Automatic review
@@ -344,7 +346,7 @@ With the host on, only a Maintainer or Owner can sync; anyone else stops before 
 
 Setup and sync call `glab api --hostname` with the remote's bare host name, without a port, because glab keys its logins by host name, so a self-managed instance works through the remote's host. For an instance whose API listens on a non-default port, log in once with `glab auth login --hostname gitlab.example.com --api-host gitlab.example.com:8443`. Reads that return HTTP 500, 502, 503 or 504 get up to three attempts. Reads that hit a rate limit (HTTP 429) wait 60 and then 120 seconds, for up to three attempts. A call that times out stops sync. A 404 says the resource is missing or not visible to the signed-in account.
 
-## Upgrade from 1.0 through 1.4
+## Upgrade from 1.0 through 1.6
 
 Reinstall over the existing extension, then run setup:
 
@@ -354,6 +356,12 @@ python3 -B .specify/extensions/git-flow/git_flow.py setup
 ```
 
 Setup updates unmodified guidance in AGENTS.md and the constitution. Review and commit the changes. New in 1.5.0, [automatic review](#automatic-review) is opt-in. No configuration change is needed to keep using Git notes alone.
+
+New in 1.7.0, [batches](#batch-several-tasks) are opt-in, and `sync` accepts several keys. Without a `batch` key, `review`, `status`, `sync` and `sync KEY` work as in 1.6.0. To start using batches:
+
+1. Upgrade every clone, checkout and machine that runs Git Flow on the project, and commit the upgraded extension if your project tracks it. 1.6.0 and earlier do not know the `batch` key: they reject the whole `.specify/git-flow.json` with `Expected a JSON object with only remote, main, …`, so status, sync and review all stop there.
+2. Then add the [`batch` key](#batch-tests) to `.specify/git-flow.json` and merge it to main through review.
+3. Before going back to 1.6.0 or earlier, remove the key from main.
 
 From 1.3, sync deletes task branches whose work is merged: Done tasks, and Ready for Testing tasks whose merge commit names the branch. The first sync after upgrading deletes every such branch and keeps every task at the same status. To reopen a merged task, push new commits to its branch again.
 

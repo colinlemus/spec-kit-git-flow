@@ -54,5 +54,14 @@ once into it: GitHub Status options, or GitLab label lists followed by Open
 column. Show the owner the printed stage → name mapping and have them review
 or edit it before committing. To import again, delete the key and rerun setup.
 
+Batch tests are optional and work with or without a host. Setup never adds them.
+Only if the owner wants to test several finished tasks once, show them the
+`batch` key of `.specify/git-flow.json`, such as
+`{"batch": {"test": ["./check.sh"]}}`, and let them choose the command, limits and
+variable names. The command runs task code as the operator's user account and is
+not a sandbox. Merge the key through review, and only after every clone and
+checkout that runs Git Flow has 1.7.0 or later: 1.6.0 and earlier reject the
+whole file and stop.
+
 Report any missing access. Submit only the reviewed setup changes via the
 repository's normal PR or MR process. Do not merge automatically.
