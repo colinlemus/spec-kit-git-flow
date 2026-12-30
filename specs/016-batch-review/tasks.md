@@ -59,7 +59,7 @@ one tested batch branch with a named merge commit per task.
   it in extension.yml. With a host configured, publish the branch and say the PR
   must be opened by hand. (FR-001, FR-002, FR-003, FR-006, FR-008, FR-015,
   FR-018)
-- [ ] T005 [US1] Open or reuse one batch PR or MR on GitHub and GitLab (depends on T004).
+- [x] T005 [US1] Open or reuse one batch PR or MR on GitHub and GitLab (depends on T004).
   Test in tests/test_batch_review.py on both simulated hosts: body, `Refs #N` per
   task, missing or closed issues refused before any test run, reuse, draft, closed
   and duplicate reviews, uncertain creation, and no closing keyword, task text or
